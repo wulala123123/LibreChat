@@ -6,6 +6,7 @@ Customize the deployed LibreChat instance so that:
 
 - every provider key is stored per authenticated user without an expiration time;
 - generated conversation titles describe the conversation in Simplified Chinese;
+- normal OpenAI text conversations can search the web automatically with the provider's native Responses API tool;
 - the `GPT Image 2` model specification appears after the normal OpenAI text models;
 - future LibreChat upgrades can preserve these changes with a predictable rollback path.
 
@@ -16,6 +17,8 @@ LibreChat already stores provider keys by authenticated `userId`, encrypts their
 The current Chinese title prompt does not contain the `{convo}` template variable. With `titleMethod: completion`, the title chain therefore sends only the instruction to the model and omits the conversation. Recent database records confirm that the resulting titles paraphrase the instruction instead of describing the user message.
 
 The OpenAI endpoint submenu renders endpoint-grouped model specifications before the endpoint's ordinary models. Because `GPT Image 2` is grouped under `openAI`, it is displayed first.
+
+An API model does not inherit the tools available in the ChatGPT product. LibreChat currently sends the four OpenAI text models without `web_search`, so the models correctly report that they cannot access live information. A production compatibility probe against the configured sub2api endpoint returned HTTP 200, executed a `web_search_call`, and emitted Responses API annotations when sent `tools: [{ type: "web_search" }]`. The existing sub2api account can therefore provide native search without Tavily, Serper, or another search-provider key.
 
 ## Design
 
@@ -49,6 +52,22 @@ The explicit text title model prevents the image Agent from attempting title gen
 
 Existing conversation titles will not be rewritten automatically. Verification will create a new conversation and confirm its generated title is a Chinese summary of the actual message rather than a copy of the title instruction.
 
+### Automatic Native Web Search
+
+Add an optional `defaultWebSearch` boolean to the built-in OpenAI endpoint configuration. The production configuration will set:
+
+```yaml
+endpoints:
+  openAI:
+    defaultWebSearch: true
+```
+
+When a normal OpenAI conversation does not explicitly define `web_search`, endpoint initialization will use this deployment default. LibreChat already converts `web_search: true` into `useResponsesApi: true` and binds the provider-native `{ type: "web_search" }` tool. The model decides whether a question needs a search, so ordinary prompts do not necessarily incur a search call. A user can explicitly disable the parameter for a conversation from the existing parameters panel.
+
+Title generation will explicitly request `web_search: false` before it initializes the configured `openAI / gpt-5.5` title model. This keeps titles on the non-search path and prevents an unrelated search call for every new conversation. The image model uses the Agents endpoint and is not affected by the OpenAI conversation default.
+
+This design keeps the existing four model names and does not create duplicate "online" model entries. It also keeps provider credentials per user: the Responses request uses the same saved OpenAI-compatible key as the corresponding chat.
+
 ### Image Model Ordering
 
 Within an endpoint submenu, render the endpoint's ordinary models before its endpoint-grouped model specifications. The existing OpenAI grouping remains intact, so users still find `GPT Image 2` inside OpenAI without an additional nested group. With the current configuration, this places the four text models first and `GPT Image 2` last.
@@ -59,13 +78,16 @@ This ordering rule applies consistently to any future model specification groupe
 
 - Add a keys route test proving that a client-supplied expiration is ignored and `expiresAt: null` reaches the database method.
 - Add or extend model selector tests proving ordinary endpoint models render before grouped model specifications.
+- Add configuration-schema coverage for `endpoints.openAI.defaultWebSearch`.
+- Add OpenAI initialization coverage proving the deployment default enables native search only when the conversation has no explicit value, and that explicit `false` remains authoritative.
+- Add title-generation coverage proving title provider initialization always receives `web_search: false`.
 - Run focused API and client tests, formatting checks for changed files, and the production client build.
 - Validate `librechat.yaml` with the project's configuration schema.
-- After deployment, verify HTTPS, container health, recent API logs, permanent key records, a newly generated Chinese title, and the visible OpenAI model order.
+- After deployment, verify HTTPS, container health, recent API logs, permanent key records, a newly generated Chinese title, the visible OpenAI model order, and a current-information query that visibly performs web search.
 
 ## Deployment and Rollback
 
-Build a custom LibreChat image from this repository and assign an immutable tag containing the upstream version and customization revision, for example `librechat-custom:v0.8.7-1`. Update `compose.cloud.yml` to use that exact tag. Do not deploy the customized API with `latest`.
+Build a custom LibreChat image from this repository and assign an immutable tag containing the upstream version and customization revision, for example `librechat-custom:v0.8.7-1`. The lightweight overlay contains the compiled client, the compiled `packages/api` and `packages/data-provider` outputs, the keys route, and the title controller. Update `compose.cloud.yml` to use that exact tag. Do not deploy the customized API with `latest`.
 
 Before changing the running service, back up `compose.cloud.yml`, `librechat.yaml`, and the relevant MongoDB data. Keep the previously deployed image tag locally. Rollback consists of restoring the previous Compose image tag and recreating only the API service; database schema changes are not required by this customization.
 
