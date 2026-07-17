@@ -1,0 +1,28 @@
+version: 1.3.13
+cache: true
+endpoints:
+  all:
+    titleConvo: true
+    titleMethod: 'completion'
+    titleEndpoint: 'openAI'
+    titleModel: 'gpt-5.5'
+    titlePrompt: |-
+      请根据以下对话生成一个简短、准确的简体中文标题。只输出标题，不要引号、前缀或解释，最多二十个汉字。
+
+      对话：
+      {convo}
+  openAI:
+    defaultWebSearch: true
+    defaultReasoningSummary: 'auto'
+modelSpecs:
+  addedEndpoints:
+    - 'openAI'
+  list:
+    - name: 'gpt-image-2'
+      label: 'GPT Image 2'
+      description: 'Generate images in a normal LibreChat conversation'
+      group: 'openAI'
+      groupIcon: 'openAI'
+      preset:
+        endpoint: 'agents'
+        agent_id: 'agent_c8pcwmDuR6xbA1swbPhDY'
