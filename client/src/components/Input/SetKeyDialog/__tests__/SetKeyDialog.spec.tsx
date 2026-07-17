@@ -19,9 +19,9 @@ jest.mock('librechat-data-provider/react-query', () => ({
 }));
 
 jest.mock('@librechat/client', () => {
-  const React = jest.requireActual('react');
+  const ReactActual = jest.requireActual<typeof import('react')>('react');
   const Pass = ({ children }: PropsWithChildren) => <>{children}</>;
-  const Input = React.forwardRef<
+  const Input = ReactActual.forwardRef<
     HTMLInputElement,
     InputHTMLAttributes<HTMLInputElement> & { controlsOnHover?: boolean }
   >(({ controlsOnHover: _controlsOnHover, ...props }, ref) => <input ref={ref} {...props} />);
