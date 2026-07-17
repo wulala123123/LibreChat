@@ -386,6 +386,42 @@ const isContextType = (type: string, fileConfig: FileConfig | null): boolean =>
     ...(fileConfig?.stt?.supportedMimeTypes || []),
   ]);
 
+export const AUTO_UPLOAD_RESOURCE = '__auto_upload__' as const;
+
+export type AutoUploadRoute =
+  | { kind: 'provider'; preparePdfFallback: boolean }
+  | { kind: 'context'; preparePdfFallback: false }
+  | { kind: 'unsupported'; preparePdfFallback: false };
+
+export const getAutoUploadRoute = (
+  file: Pick<File, 'name' | 'type'>,
+  ctx: UploadOptionContext,
+): AutoUploadRoute => {
+  const type = inferMimeType(file.name, file.type);
+  if (!type) {
+    return { kind: 'unsupported', preparePdfFallback: false };
+  }
+
+  const providerSupported = isProviderAttachType(type, ctx);
+  const contextSupported = ctx.contextEnabled && isContextType(type, ctx.fileConfig);
+  const isNativeMedia =
+    type.startsWith('image/') || type.startsWith('audio/') || type.startsWith('video/');
+
+  if (isNativeMedia && providerSupported) {
+    return { kind: 'provider', preparePdfFallback: false };
+  }
+  if (type === 'application/pdf' && providerSupported) {
+    return { kind: 'provider', preparePdfFallback: contextSupported };
+  }
+  if (contextSupported) {
+    return { kind: 'context', preparePdfFallback: false };
+  }
+  if (providerSupported) {
+    return { kind: 'provider', preparePdfFallback: false };
+  }
+  return { kind: 'unsupported', preparePdfFallback: false };
+};
+
 /**
  * Upload destinations a file set can be routed to, given the active endpoint and agent
  * capabilities. `undefined` is direct provider attachment; the rest are tool resources.
