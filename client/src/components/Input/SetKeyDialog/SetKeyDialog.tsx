@@ -10,7 +10,6 @@ import {
   Button,
   Spinner,
   OGDialog,
-  Dropdown,
   OGDialogTitle,
   OGDialogHeader,
   OGDialogFooter,
@@ -48,16 +47,6 @@ const formSet: Set<string> = new Set([
   EModelEndpoint.azureAssistants,
   EModelEndpoint.bedrock,
 ]);
-
-const EXPIRY = {
-  THIRTY_MINUTES: { label: 'in 30 minutes', value: 30 * 60 * 1000 },
-  TWO_HOURS: { label: 'in 2 hours', value: 2 * 60 * 60 * 1000 },
-  TWELVE_HOURS: { label: 'in 12 hours', value: 12 * 60 * 60 * 1000 },
-  ONE_DAY: { label: 'in 1 day', value: 24 * 60 * 60 * 1000 },
-  ONE_WEEK: { label: 'in 7 days', value: 7 * 24 * 60 * 60 * 1000 },
-  ONE_MONTH: { label: 'in 30 days', value: 30 * 24 * 60 * 60 * 1000 },
-  NEVER: { label: 'never', value: 0 },
-};
 
 const RevokeKeysButton = ({
   endpoint,
@@ -186,31 +175,16 @@ const SetKeyDialog = ({
   });
 
   const [userKey, setUserKey] = useState('');
-  const [expiresAtLabel, setExpiresAtLabel] = useState(EXPIRY.TWELVE_HOURS.label);
   const { getExpiry, saveUserKey } = useUserKey(endpoint);
   const { showToast } = useToastContext();
   const localize = useLocalize();
 
-  const expirationOptions = Object.values(EXPIRY);
   const configuredEndpoint = endpointType ?? endpoint;
 
-  const handleExpirationChange = (label: string) => {
-    setExpiresAtLabel(label);
-  };
-
   const submit = () => {
-    const selectedOption = expirationOptions.find((option) => option.label === expiresAtLabel);
-    let expiresAt: number | null;
-
-    if (selectedOption?.value === 0) {
-      expiresAt = null;
-    } else {
-      expiresAt = Date.now() + (selectedOption ? selectedOption.value : 0);
-    }
-
     const saveKey = (key: string) => {
       try {
-        saveUserKey(key, expiresAt);
+        saveUserKey(key, null);
         showToast({
           message: localize('com_ui_save_key_success'),
           status: NotificationSeverity.SUCCESS,
@@ -380,14 +354,6 @@ const SetKeyDialog = ({
                   expiryTime ?? 0,
                 ).toLocaleString()}`}
           </small>
-          <Dropdown
-            label="Expires "
-            value={expiresAtLabel}
-            onChange={handleExpirationChange}
-            options={expirationOptions.map((option) => option.label)}
-            sizeClasses="w-[185px]"
-            portal={false}
-          />
           <div className="mt-2" />
           <FormProvider {...methods}>
             <EndpointComponent
