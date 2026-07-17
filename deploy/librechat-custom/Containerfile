@@ -1,8 +1,14 @@
 ARG BASE_IMAGE=registry.librechat.ai/danny-avila/librechat@sha256:c5db3331b845e1f289f8d04c0c77936c4bbe372f76730a804abc1c37e44d23a9
 FROM ${BASE_IMAGE}
 
+COPY --chown=node:node langgraph-checkpoint-mongodb/ /app/node_modules/@langchain/langgraph-checkpoint-mongodb/
 COPY --chown=node:node client-dist/ /app/client/dist/
 COPY --chown=node:node data-provider-dist/ /app/packages/data-provider/dist/
 COPY --chown=node:node packages-api-dist/ /app/packages/api/dist/
 COPY --chown=node:node keys.js /app/api/server/routes/keys.js
 COPY --chown=node:node client.js /app/api/server/controllers/agents/client.js
+COPY --chown=node:node patch-responses-annotations.cjs verify-responses-annotations.cjs /tmp/librechat-custom/
+
+RUN node /tmp/librechat-custom/patch-responses-annotations.cjs \
+    && node /tmp/librechat-custom/verify-responses-annotations.cjs /app/node_modules/@langchain/openai/dist/converters/responses.cjs \
+    && rm -rf /tmp/librechat-custom
