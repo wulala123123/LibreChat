@@ -1,14 +1,24 @@
 import type { FileConfig } from 'librechat-data-provider';
-import type { UploadOptionContext } from '../files';
+import type { AutoUploadRoute, UploadOptionContext } from '../files';
 import { AUTO_UPLOAD_RESOURCE, getAutoUploadRoute } from '../files';
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 const fileConfig = {
+  endpoints: {},
   text: { supportedMimeTypes: [/^text\//] },
   ocr: { supportedMimeTypes: [/^application\/pdf$/, new RegExp(`^${DOCX}$`)] },
   stt: { supportedMimeTypes: [/^audio\//] },
-} as FileConfig;
+} satisfies FileConfig;
+
+type RouteCase = { name: string; type: string } & AutoUploadRoute;
+
+const routeCases = [
+  { name: 'photo.png', type: 'image/png', kind: 'provider', preparePdfFallback: false },
+  { name: 'report.pdf', type: 'application/pdf', kind: 'provider', preparePdfFallback: true },
+  { name: 'notes.docx', type: DOCX, kind: 'context', preparePdfFallback: false },
+  { name: 'inferred.docx', type: '', kind: 'context', preparePdfFallback: false },
+] satisfies RouteCase[];
 
 const context = (overrides: Partial<UploadOptionContext> = {}): UploadOptionContext => ({
   provider: 'openAI',
@@ -31,11 +41,7 @@ describe('getAutoUploadRoute', () => {
     expect(AUTO_UPLOAD_RESOURCE).toBe('__auto_upload__');
   });
 
-  test.each([
-    ['photo.png', 'image/png', 'provider', false],
-    ['report.pdf', 'application/pdf', 'provider', true],
-    ['notes.docx', DOCX, 'context', false],
-  ])('%s routes to %s', (name, type, kind, preparePdfFallback) => {
+  test.each(routeCases)('$name routes to $kind', ({ name, type, kind, preparePdfFallback }) => {
     expect(getAutoUploadRoute(upload(name, type), context())).toEqual({
       kind,
       preparePdfFallback,
@@ -90,6 +96,21 @@ describe('getAutoUploadRoute', () => {
     ).toEqual({ kind: 'context', preparePdfFallback: false });
   });
 
+  it('falls back to provider for a permissive custom endpoint when context is disabled', () => {
+    expect(
+      getAutoUploadRoute(
+        upload('notes.docx', DOCX),
+        context({
+          provider: 'Gateway',
+          endpoint: 'Gateway',
+          endpointType: 'custom',
+          contextEnabled: false,
+          endpointSupportedMimeTypes: [/.*/],
+        }),
+      ),
+    ).toEqual({ kind: 'provider', preparePdfFallback: false });
+  });
+
   it('rejects a type handled by neither route', () => {
     expect(
       getAutoUploadRoute(
@@ -97,5 +118,12 @@ describe('getAutoUploadRoute', () => {
         context({ contextEnabled: false }),
       ),
     ).toEqual({ kind: 'unsupported', preparePdfFallback: false });
+  });
+
+  it('rejects an unknown extension when the browser provides no MIME type', () => {
+    expect(getAutoUploadRoute(upload('archive.unknown', ''), context())).toEqual({
+      kind: 'unsupported',
+      preparePdfFallback: false,
+    });
   });
 });
