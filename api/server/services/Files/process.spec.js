@@ -39,6 +39,7 @@ jest.mock('@librechat/api', () => {
   const getRetentionExpiry = jest.fn(() => ({}));
   return {
     sanitizeFilename: jest.fn((n) => n),
+    parseDocument: jest.fn(),
     parseText: jest.fn().mockResolvedValue({ text: '', bytes: 0 }),
     processAudioFile: jest.fn(),
     getStorageMetadata: jest.fn(() => ({})),
@@ -126,6 +127,9 @@ jest.mock('~/server/services/Files/Audio/STTService', () => ({
 }));
 
 const {
+  parseDocument,
+  sanitizeFilename,
+  getStorageMetadata,
   getRetentionExpiry,
   getAgentFileRetentionExpiry,
   sweepExpiredFiles: sweepExpiredFilesWithDeps,
@@ -136,8 +140,10 @@ const {
   FileSources,
   FileContext,
   RetentionMode,
+  megabyte,
   AgentCapabilities,
 } = require('librechat-data-provider');
+const { logger } = require('@librechat/data-schemas');
 const { mergeFileConfig } = require('librechat-data-provider');
 const { checkCapability } = require('~/server/services/Config');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -209,6 +215,8 @@ const setupStoredFileUpload = (result = {}) => {
 describe('processAgentFileUpload', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    sanitizeFilename.mockImplementation((name) => name);
+    getStorageMetadata.mockReturnValue({});
     mockRes.status.mockReturnThis();
     mockRes.json.mockReturnValue({});
     checkCapability.mockResolvedValue(true);
@@ -426,6 +434,259 @@ describe('processAgentFileUpload', () => {
       await expect(
         processAgentFileUpload({ req, res: mockRes, metadata: makeMetadata() }),
       ).resolves.not.toThrow();
+    });
+  });
+
+  describe('hybrid PDF message attachments', () => {
+    const makePdfFallbackMetadata = (overrides = {}) => ({
+      message_file: 'true',
+      file_fallback: 'text',
+      file_id: 'pdf-file-id',
+      ...overrides,
+    });
+
+    const makeParsedPdf = (overrides = {}) => ({
+      filename: 'report.pdf',
+      bytes: 16,
+      filepath: FileSources.document_parser,
+      text: 'Quarterly report',
+      images: [],
+      ...overrides,
+    });
+
+    test('persists original PDF storage metadata and fallback text on one file record', async () => {
+      setupStoredFileUpload({
+        bytes: 1024,
+        filename: 'report.pdf',
+        filepath: '/uploads/report.pdf',
+        storageKey: 'uploads/report.pdf',
+        storageRegion: 'test-region',
+      });
+      getStorageMetadata.mockReturnValue({
+        storageKey: 'uploads/report.pdf',
+        storageRegion: 'test-region',
+      });
+      parseDocument.mockResolvedValue(makeParsedPdf());
+      const req = makeReq({
+        mimetype: PDF_MIME,
+        body: { message_file: 'true', file_fallback: 'text' },
+      });
+      req.file.originalname = 'report.pdf';
+
+      await processAgentFileUpload({
+        req,
+        res: mockRes,
+        metadata: makePdfFallbackMetadata(),
+      });
+
+      expect(parseDocument).toHaveBeenCalledTimes(1);
+      expect(parseDocument).toHaveBeenCalledWith({ file: req.file });
+      expect(db.createFile).toHaveBeenCalledTimes(1);
+      expect(db.createFile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          user: 'user-123',
+          file_id: 'pdf-file-id',
+          bytes: 1024,
+          filename: 'report.pdf',
+          filepath: '/uploads/report.pdf',
+          storageKey: 'uploads/report.pdf',
+          storageRegion: 'test-region',
+          source: FileSources.local,
+          type: PDF_MIME,
+          context: FileContext.message_attachment,
+          text: 'Quarterly report',
+          textFormat: 'text',
+        }),
+        true,
+      );
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+    });
+
+    test('keeps the original PDF when text extraction fails without logging error content', async () => {
+      setupStoredFileUpload({ filename: 'scan.pdf', filepath: '/uploads/scan.pdf' });
+      sanitizeFilename.mockReturnValue('scan.pdf');
+      parseDocument.mockRejectedValue(
+        new Error('private extracted text and sk-secret-key must not reach logs'),
+      );
+      const req = makeReq({
+        mimetype: PDF_MIME,
+        body: { message_file: 'true', file_fallback: 'text' },
+      });
+      req.file.originalname = '../scan.pdf';
+
+      await processAgentFileUpload({
+        req,
+        res: mockRes,
+        metadata: makePdfFallbackMetadata({ file_id: 'failed-pdf-id' }),
+      });
+
+      const saved = db.createFile.mock.calls[0][0];
+      expect(db.createFile).toHaveBeenCalledTimes(1);
+      expect(saved).toEqual(
+        expect.objectContaining({
+          file_id: 'failed-pdf-id',
+          filepath: '/uploads/scan.pdf',
+          source: FileSources.local,
+          type: PDF_MIME,
+        }),
+      );
+      expect(saved.text).toBeUndefined();
+      expect(saved.textFormat).toBeUndefined();
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[processAgentFileUpload] PDF text fallback unavailable',
+        {
+          filename: 'scan.pdf',
+          reason: 'parse_failed',
+        },
+      );
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('private extracted text');
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('sk-secret-key');
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+    });
+
+    test.each([
+      ['empty', ''],
+      ['whitespace-only', ' \n\t '],
+    ])('keeps the original PDF when parsed text is %s', async (_, text) => {
+      setupStoredFileUpload({ filename: 'blank.pdf', filepath: '/uploads/blank.pdf' });
+      parseDocument.mockResolvedValue(
+        makeParsedPdf({ filename: 'blank.pdf', text, bytes: Buffer.byteLength(text, 'utf8') }),
+      );
+      const req = makeReq({ mimetype: PDF_MIME });
+      req.file.originalname = 'blank.pdf';
+
+      await processAgentFileUpload({
+        req,
+        res: mockRes,
+        metadata: makePdfFallbackMetadata({ file_id: 'blank-pdf-id' }),
+      });
+
+      const saved = db.createFile.mock.calls[0][0];
+      expect(parseDocument).toHaveBeenCalledTimes(1);
+      expect(db.createFile).toHaveBeenCalledTimes(1);
+      expect(saved.filepath).toBe('/uploads/blank.pdf');
+      expect(saved.text).toBeUndefined();
+      expect(saved.textFormat).toBeUndefined();
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[processAgentFileUpload] PDF text fallback unavailable',
+        {
+          filename: 'blank.pdf',
+          reason: 'empty_text',
+        },
+      );
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+    });
+
+    test('keeps the original PDF when parser bytes exceed the 15MB fallback limit', async () => {
+      setupStoredFileUpload({ filename: 'dense.pdf', filepath: '/uploads/dense.pdf' });
+      parseDocument.mockResolvedValue(
+        makeParsedPdf({ filename: 'dense.pdf', text: 'dense text', bytes: 15 * megabyte + 1 }),
+      );
+      const req = makeReq({ mimetype: PDF_MIME });
+      req.file.originalname = 'dense.pdf';
+
+      await processAgentFileUpload({
+        req,
+        res: mockRes,
+        metadata: makePdfFallbackMetadata({ file_id: 'dense-pdf-id' }),
+      });
+
+      const saved = db.createFile.mock.calls[0][0];
+      expect(db.createFile).toHaveBeenCalledTimes(1);
+      expect(saved.filepath).toBe('/uploads/dense.pdf');
+      expect(saved.text).toBeUndefined();
+      expect(saved.textFormat).toBeUndefined();
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[processAgentFileUpload] PDF text fallback unavailable',
+        {
+          filename: 'dense.pdf',
+          limitBytes: 15 * megabyte,
+          reason: 'size_limit',
+        },
+      );
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+    });
+
+    test('persists fallback text when parser bytes equal the 15MB limit', async () => {
+      setupStoredFileUpload({ filename: 'boundary.pdf', filepath: '/uploads/boundary.pdf' });
+      parseDocument.mockResolvedValue(
+        makeParsedPdf({
+          filename: 'boundary.pdf',
+          text: 'boundary text',
+          bytes: 15 * megabyte,
+        }),
+      );
+      const req = makeReq({ mimetype: PDF_MIME });
+
+      await processAgentFileUpload({
+        req,
+        res: mockRes,
+        metadata: makePdfFallbackMetadata({ file_id: 'boundary-pdf-id' }),
+      });
+
+      expect(db.createFile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: 'boundary text',
+          textFormat: 'text',
+        }),
+        true,
+      );
+    });
+
+    test('uses UTF-8 text bytes when parser bytes are unavailable', async () => {
+      setupStoredFileUpload({ filename: 'unicode.pdf', filepath: '/uploads/unicode.pdf' });
+      const oversizedText = '€'.repeat(Math.floor((15 * megabyte) / 3) + 1);
+      const parsedWithoutBytes = makeParsedPdf({
+        filename: 'unicode.pdf',
+        text: oversizedText,
+      });
+      delete parsedWithoutBytes.bytes;
+      parseDocument.mockResolvedValue(parsedWithoutBytes);
+      const req = makeReq({ mimetype: PDF_MIME });
+      req.file.originalname = 'unicode.pdf';
+
+      await processAgentFileUpload({
+        req,
+        res: mockRes,
+        metadata: makePdfFallbackMetadata({ file_id: 'unicode-pdf-id' }),
+      });
+
+      const saved = db.createFile.mock.calls[0][0];
+      expect(parseDocument).toHaveBeenCalledTimes(1);
+      expect(saved.filepath).toBe('/uploads/unicode.pdf');
+      expect(saved.text).toBeUndefined();
+      expect(saved.textFormat).toBeUndefined();
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[processAgentFileUpload] PDF text fallback unavailable',
+        {
+          filename: 'unicode.pdf',
+          limitBytes: 15 * megabyte,
+          reason: 'size_limit',
+        },
+      );
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+    });
+
+    test.each([
+      ['the fallback marker is absent', PDF_MIME, { message_file: 'true' }],
+      ['the file is not a PDF', 'text/plain', { message_file: 'true', file_fallback: 'text' }],
+      [
+        'the file is not a message attachment',
+        PDF_MIME,
+        { ...makeMetadata(), file_fallback: 'text' },
+      ],
+    ])('does not parse fallback text when %s', async (_, mimetype, metadata) => {
+      if (metadata.message_file) {
+        setupStoredFileUpload({
+          filename: 'non-target-file',
+          filepath: '/uploads/non-target-file',
+        });
+      }
+      const req = makeReq({ mimetype });
+
+      await processAgentFileUpload({ req, res: mockRes, metadata });
+
+      expect(parseDocument).not.toHaveBeenCalled();
     });
   });
 

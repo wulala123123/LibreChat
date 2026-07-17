@@ -21,6 +21,7 @@ const {
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const {
   sanitizeFilename,
+  parseDocument,
   parseText,
   processAudioFile,
   getStorageMetadata,
@@ -68,6 +69,7 @@ const createSanitizedUploadWrapper = (uploadFunction) => {
 };
 
 const hasCodeEnvRef = (file) => file?.metadata?.codeEnvRef != null;
+const PDF_TEXT_FALLBACK_MAX_BYTES = 15 * megabyte;
 
 const isMissingStorageError = (err) => {
   const code = err?.code ?? err?.status ?? err?.statusCode ?? err?.response?.status;
@@ -956,6 +958,39 @@ const processAgentFileUpload = async ({ req, res, metadata }) => {
     });
   }
 
+  let pdfFallback;
+  const shouldPreparePdfFallback =
+    metadata.file_fallback === 'text' &&
+    messageAttachment === true &&
+    file.mimetype === 'application/pdf';
+
+  if (shouldPreparePdfFallback) {
+    const filename = sanitizeFilename(file.originalname);
+    try {
+      const parsed = await parseDocument({ file });
+      const fallbackBytes = parsed.bytes ?? Buffer.byteLength(parsed.text ?? '', 'utf8');
+      if (!parsed.text?.trim()) {
+        logger.warn('[processAgentFileUpload] PDF text fallback unavailable', {
+          filename,
+          reason: 'empty_text',
+        });
+      } else if (fallbackBytes > PDF_TEXT_FALLBACK_MAX_BYTES) {
+        logger.warn('[processAgentFileUpload] PDF text fallback unavailable', {
+          filename,
+          limitBytes: PDF_TEXT_FALLBACK_MAX_BYTES,
+          reason: 'size_limit',
+        });
+      } else {
+        pdfFallback = { text: parsed.text, textFormat: 'text' };
+      }
+    } catch {
+      logger.warn('[processAgentFileUpload] PDF text fallback unavailable', {
+        filename,
+        reason: 'parse_failed',
+      });
+    }
+  }
+
   const retentionExpiry = await getAgentFileRetentionExpiry({
     req,
     messageAttachment,
@@ -976,6 +1011,7 @@ const processAgentFileUpload = async ({ req, res, metadata }) => {
       type: file.mimetype,
       embedded,
       source,
+      ...pdfFallback,
       height,
       width,
       tenantId: req.user.tenantId,
