@@ -1,15 +1,25 @@
 const { Providers } = require('@librechat/agents');
-const { providerConfigMap } = require('@librechat/api');
-const { Constants, ContentTypes, EModelEndpoint } = require('librechat-data-provider');
+const { FileInputUnsupportedError, providerConfigMap } = require('@librechat/api');
+const {
+  Constants,
+  ErrorTypes,
+  FileInputMode,
+  ContentTypes,
+  EModelEndpoint,
+} = require('librechat-data-provider');
 const AgentClient = require('./client');
 
-jest.mock('@librechat/agents', () => ({
-  ...jest.requireActual('@librechat/agents'),
-  createMetadataAggregator: () => ({
-    handleLLMEnd: jest.fn(),
-    collected: [],
-  }),
-}));
+jest.mock('@librechat/agents', () => {
+  const actual = jest.requireActual('@librechat/agents');
+  return {
+    ...actual,
+    formatAgentMessages: jest.fn(actual.formatAgentMessages),
+    createMetadataAggregator: () => ({
+      handleLLMEnd: jest.fn(),
+      collected: [],
+    }),
+  };
+});
 
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
@@ -72,6 +82,196 @@ describe('AgentClient - applyHideSequentialOutputsFilter', () => {
     const ctx = { options: { agent: { hide_sequential_outputs: false } }, contentParts: parts };
     AgentClient.prototype.applyHideSequentialOutputsFilter.call(ctx);
     expect(ctx.contentParts).toEqual([textPart('a'), textPart('b')]);
+  });
+});
+
+describe('AgentClient - file input fallback propagation', () => {
+  const upstream = {
+    response: {
+      status: 400,
+      data: {
+        error: {
+          code: 'unsupported_file',
+          message: 'input_file is unsupported: provider-secret-message',
+        },
+      },
+    },
+    stack: 'provider-secret-stack',
+  };
+  const pdf = {
+    file_id: 'pdf-1',
+    filename: 'report.pdf',
+    type: 'application/pdf',
+    source: 'local',
+    text: 'CONFIDENTIAL_PDF_TEXT',
+  };
+  const makeClient = ({ attachments = [pdf], contentParts = [], fileInputMode } = {}) => {
+    const client = Object.create(AgentClient.prototype);
+    client.options = {
+      endpoint: EModelEndpoint.agents,
+      agent: {
+        endpoint: EModelEndpoint.openAI,
+        model: 'gpt-safe',
+      },
+      attachments,
+      req: {
+        body: {
+          key: 'secret-key-that-must-not-be-logged',
+          model: 'request-model',
+          fileInputMode,
+        },
+      },
+    };
+    client.contentParts = contentParts;
+    return client;
+  };
+  const makeChatClient = ({ attachments = [pdf] } = {}) => {
+    const client = new AgentClient({
+      endpoint: EModelEndpoint.agents,
+      req: {
+        body: {
+          key: 'secret-key-that-must-not-be-logged',
+          model: 'request-model',
+        },
+        user: { id: 'user-1' },
+        config: { endpoints: {} },
+      },
+      res: {},
+      agent: {
+        id: 'agent-1',
+        endpoint: EModelEndpoint.openAI,
+        provider: EModelEndpoint.openAI,
+        model: 'gpt-safe',
+        model_parameters: { model: 'gpt-safe' },
+      },
+      attachments,
+      contentParts: [],
+      collectedUsage: [],
+      artifactPromises: [],
+    });
+    client.recordCollectedUsage = jest.fn().mockResolvedValue(undefined);
+    return client;
+  };
+  let warnSpy;
+  let errorSpy;
+
+  beforeEach(() => {
+    const { logger } = require('@librechat/data-schemas');
+    warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    errorSpy = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('normalizes an eligible first-attempt hybrid PDF failure before output', () => {
+    const client = makeClient();
+
+    const result = client.getFileInputFallbackError(upstream);
+
+    expect(result).toBeInstanceOf(FileInputUnsupportedError);
+    expect(result.code).toBe(ErrorTypes.FILE_INPUT_UNSUPPORTED);
+  });
+
+  test.each([
+    ['text', { type: ContentTypes.TEXT, text: 'partial answer' }],
+    ['reasoning', { type: ContentTypes.THINK, think: 'partial reasoning' }],
+    ['tool', { type: ContentTypes.TOOL_CALL, tool_call: { id: 'tool-1' } }],
+    ['content', { type: 'custom_content', value: 'partial content' }],
+  ])('does not normalize after a %s content part exists', (_description, contentPart) => {
+    const client = makeClient({ contentParts: [contentPart] });
+
+    expect(client.getFileInputFallbackError(upstream)).toBeNull();
+  });
+
+  test.each([
+    ['Promise', Promise.resolve([pdf])],
+    ['object', { 0: pdf, length: 1 }],
+    ['null', null],
+  ])('does not normalize %s attachments', (_description, attachments) => {
+    const client = makeClient({ attachments });
+
+    expect(client.getFileInputFallbackError(upstream)).toBeNull();
+  });
+
+  it('does not normalize a request already using text fallback', () => {
+    const client = makeClient({ fileInputMode: FileInputMode.TEXT_FALLBACK });
+
+    expect(client.getFileInputFallbackError(upstream)).toBeNull();
+  });
+
+  it('rethrows the same normalized error before appending content and logs only safe fields', () => {
+    const client = makeClient();
+    const normalized = client.getFileInputFallbackError(upstream);
+    jest.spyOn(client, 'getFileInputFallbackError').mockReturnValue(normalized);
+
+    expect(() => client.rethrowFileInputFallback(upstream)).toThrow(normalized);
+    expect(client.contentParts).toEqual([]);
+    expect(JSON.parse(normalized.message)).toEqual({
+      code: ErrorTypes.FILE_INPUT_UNSUPPORTED,
+      status: 400,
+      filenames: ['report.pdf'],
+    });
+    expect(warnSpy).toHaveBeenCalledWith(
+      '[AgentClient] Native file input rejected; text fallback available',
+      {
+        endpoint: EModelEndpoint.openAI,
+        model: 'gpt-safe',
+        status: 400,
+        code: ErrorTypes.FILE_INPUT_UNSUPPORTED,
+        fallback: true,
+      },
+    );
+    const logPayload = JSON.stringify(warnSpy.mock.calls.at(-1));
+    expect(logPayload).not.toContain('secret-key-that-must-not-be-logged');
+    expect(logPayload).not.toContain('CONFIDENTIAL_PDF_TEXT');
+    expect(logPayload).not.toContain('provider-secret-message');
+    expect(logPayload).not.toContain('provider-secret-stack');
+  });
+
+  it('does not throw or warn for an unmatched error', () => {
+    const client = makeClient();
+
+    expect(() => client.rethrowFileInputFallback(new Error('generic failure'))).not.toThrow();
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('propagates an eligible error from chatCompletion without generic error content', async () => {
+    const client = makeChatClient();
+    const { formatAgentMessages } = require('@librechat/agents');
+    formatAgentMessages.mockImplementationOnce(() => {
+      throw upstream;
+    });
+
+    await expect(
+      client.chatCompletion({ payload: [], abortController: new AbortController() }),
+    ).rejects.toBeInstanceOf(FileInputUnsupportedError);
+    expect(client.contentParts).toEqual([]);
+    expect(errorSpy).not.toHaveBeenCalledWith(
+      '[api/server/controllers/agents/client.js #sendCompletion] Unhandled error type',
+      upstream,
+    );
+  });
+
+  it('preserves generic chatCompletion error content for an unmatched error', async () => {
+    const genericError = new Error('generic failure');
+    const client = makeChatClient();
+    const { formatAgentMessages } = require('@librechat/agents');
+    formatAgentMessages.mockImplementationOnce(() => {
+      throw genericError;
+    });
+
+    await expect(
+      client.chatCompletion({ payload: [], abortController: new AbortController() }),
+    ).resolves.toBeUndefined();
+    expect(client.contentParts).toEqual([
+      {
+        type: ContentTypes.ERROR,
+        [ContentTypes.ERROR]: 'An error occurred while processing the request: generic failure',
+      },
+    ]);
+    expect(warnSpy).not.toHaveBeenCalled();
   });
 });
 

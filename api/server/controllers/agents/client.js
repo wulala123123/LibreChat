@@ -74,6 +74,7 @@ const {
   resolveYouTubeInjectionConfig,
   decrementPendingRequest,
   maybePrewarmCodeSandbox,
+  normalizeFileInputUnsupportedError,
 } = require('@librechat/api');
 const {
   Callback,
@@ -1503,6 +1504,31 @@ class AgentClient extends BaseClient {
     );
   }
 
+  getFileInputFallbackError(error) {
+    return normalizeFileInputUnsupportedError({
+      error,
+      attachments: Array.isArray(this.options.attachments) ? this.options.attachments : [],
+      assistantOutputSeen: Array.isArray(this.contentParts) && this.contentParts.length > 0,
+      fileInputMode: this.options.req?.body?.fileInputMode,
+    });
+  }
+
+  rethrowFileInputFallback(error) {
+    const fallbackError = this.getFileInputFallbackError(error);
+    if (!fallbackError) {
+      return;
+    }
+
+    logger.warn('[AgentClient] Native file input rejected; text fallback available', {
+      endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
+      model: this.options.agent?.model ?? this.options.req?.body?.model,
+      status: fallbackError.status,
+      code: fallbackError.code,
+      fallback: true,
+    });
+    throw fallbackError;
+  }
+
   async chatCompletion({ payload, userMCPAuthMap, abortController = null }) {
     /** @type {Partial<GraphRunnableConfig>} */
     let config;
@@ -1893,6 +1919,7 @@ class AgentClient extends BaseClient {
           { conversationId: this.conversationId, name: err?.name, code: err?.code },
         );
       } else {
+        this.rethrowFileInputFallback(err);
         logger.error(
           '[api/server/controllers/agents/client.js #sendCompletion] Unhandled error type',
           err,
