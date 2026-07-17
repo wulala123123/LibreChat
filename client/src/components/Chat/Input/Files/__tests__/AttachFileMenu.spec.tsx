@@ -1,7 +1,7 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
-import { render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { EModelEndpoint, EToolResources, Providers } from 'librechat-data-provider';
 import type { EndpointFileConfig } from 'librechat-data-provider';
 import AttachFileMenu from '../AttachFileMenu';
@@ -269,6 +269,41 @@ describe('AttachFileMenu', () => {
       );
 
       expect(accept).toBe('image/*,.heif,.heic,.pdf,application/pdf');
+    });
+
+    it('uses the union of finite provider and context MIME capabilities', () => {
+      const docx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      setupMocks({ provider: EModelEndpoint.openAI });
+      mockUseAgentCapabilities.mockReturnValue({
+        contextEnabled: true,
+        fileSearchEnabled: false,
+        codeEnabled: false,
+      });
+      mockUseGetFileConfig.mockReturnValue({
+        data: {
+          endpoints: {},
+          ocr: { supportedMimeTypes: [new RegExp(`^${docx}$`)] },
+          stt: { supportedMimeTypes: [/^audio\/mpeg$/] },
+        },
+      });
+      renderMenu({
+        endpointType: EModelEndpoint.openAI,
+        endpointFileConfig: {
+          supportedMimeTypes: [/^image\/(jpeg|png)$/, /^application\/pdf$/],
+        },
+      });
+      openMenu();
+
+      const accept = captureTransientAccept(() =>
+        fireEvent.click(screen.getByText('Upload files')),
+      );
+      const acceptTokens = accept?.split(',') ?? [];
+
+      expect(acceptTokens).toEqual(
+        expect.arrayContaining(['image/*', '.pdf', 'application/pdf', '.docx', docx, 'audio/*']),
+      );
+      expect(acceptTokens).not.toContain('.pptx');
+      expect(acceptTokens).not.toContain('video/*');
     });
 
     it('leaves the picker unrestricted for an unsafe configured MIME allowlist', () => {
@@ -558,6 +593,37 @@ describe('AttachFileMenu', () => {
       expect(screen.getByTestId('menu-item-1')).toHaveTextContent('Upload from SharePoint');
       expect(screen.getByTestId('menu-item-1-0')).toHaveTextContent('Upload to Provider');
       expect(screen.getByTestId('menu-item-1-1')).toHaveTextContent('Upload as Text');
+    });
+
+    it.each([
+      ['provider', 'menu-item-1-0', undefined],
+      ['context', 'menu-item-1-1', EToolResources.context],
+    ])('uses the explicit %s resource for SharePoint', async (_, menuItem, toolResource) => {
+      setupMocks({ provider: EModelEndpoint.openAI });
+      mockUseAgentCapabilities.mockReturnValue({
+        contextEnabled: true,
+        fileSearchEnabled: false,
+        codeEnabled: false,
+      });
+      mockUseGetStartupConfig.mockReturnValue({
+        data: { sharePointFilePickerEnabled: true },
+      });
+
+      renderMenu({ endpointType: EModelEndpoint.openAI });
+      openMenu();
+      mockUseSharePointFileHandlingNoChatContext.mockClear();
+      fireEvent.click(screen.getByTestId(menuItem));
+
+      await waitFor(() =>
+        expect(mockUseSharePointFileHandlingNoChatContext).toHaveBeenLastCalledWith(
+          { toolResource },
+          expect.any(Object),
+        ),
+      );
+      expect(mockUseSharePointFileHandlingNoChatContext).not.toHaveBeenCalledWith(
+        { toolResource: AUTO_UPLOAD_RESOURCE },
+        expect.any(Object),
+      );
     });
 
     it('does NOT show SharePoint option when disabled', () => {
