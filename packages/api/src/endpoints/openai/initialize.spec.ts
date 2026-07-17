@@ -1,4 +1,4 @@
-import { AuthType, EModelEndpoint } from 'librechat-data-provider';
+import { AuthType, EModelEndpoint, ReasoningSummary } from 'librechat-data-provider';
 import type { BaseInitializeParams } from '~/types';
 
 const mockValidateEndpointURL = jest.fn();
@@ -265,5 +265,151 @@ describe('initializeOpenAI – custom headers', () => {
     const options = mockGetOpenAIConfig.mock.calls[0][1] as { headers?: Record<string, string> };
     // Left unresolved here; request-time resolveConfigHeaders resolves it once
     expect(options.headers).toEqual({ 'X-Global': '{{LIBRECHAT_USER_ID}}' });
+  });
+});
+
+describe('initializeOpenAI - deployment defaults', () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('applies defaults only to direct OpenAI conversations', async () => {
+    const directParams = createParams({ OPENAI_API_KEY: 'sk-test' });
+    directParams.req.body.endpoint = EModelEndpoint.openAI;
+    directParams.req.config = {
+      endpoints: {
+        [EModelEndpoint.openAI]: {
+          defaultWebSearch: true,
+          defaultReasoningSummary: ReasoningSummary.auto,
+        },
+      },
+    } as unknown as BaseInitializeParams['req']['config'];
+
+    try {
+      await initializeOpenAI(directParams);
+    } finally {
+      (directParams as unknown as { _restore: () => void })._restore();
+    }
+
+    const directOptions = mockGetOpenAIConfig.mock.calls[0][1] as {
+      modelOptions: Record<string, unknown>;
+    };
+    expect(directOptions.modelOptions).toMatchObject({
+      model: 'gpt-4',
+      web_search: true,
+      reasoning_summary: ReasoningSummary.auto,
+      useResponsesApi: true,
+    });
+
+    jest.clearAllMocks();
+    const agentParams = createParams({ OPENAI_API_KEY: 'sk-test' });
+    agentParams.req.body.endpoint = EModelEndpoint.agents;
+    agentParams.req.config = directParams.req.config;
+
+    try {
+      await initializeOpenAI(agentParams);
+    } finally {
+      (agentParams as unknown as { _restore: () => void })._restore();
+    }
+
+    const agentOptions = mockGetOpenAIConfig.mock.calls[0][1] as {
+      modelOptions: Record<string, unknown>;
+    };
+    expect(agentOptions.modelOptions).not.toHaveProperty('web_search');
+    expect(agentOptions.modelOptions).not.toHaveProperty('reasoning_summary');
+    expect(agentOptions.modelOptions).not.toHaveProperty('useResponsesApi');
+  });
+
+  it('keeps explicit conversation disable values authoritative', async () => {
+    const params = createParams({ OPENAI_API_KEY: 'sk-test' });
+    params.req.body.endpoint = EModelEndpoint.openAI;
+    params.model_parameters = {
+      model: 'gpt-4',
+      web_search: false,
+      reasoning_summary: ReasoningSummary.none,
+    };
+    params.req.config = {
+      endpoints: {
+        [EModelEndpoint.openAI]: {
+          defaultWebSearch: true,
+          defaultReasoningSummary: ReasoningSummary.auto,
+        },
+      },
+    } as unknown as BaseInitializeParams['req']['config'];
+
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    const options = mockGetOpenAIConfig.mock.calls[0][1] as {
+      modelOptions: Record<string, unknown>;
+    };
+    expect(options.modelOptions).toMatchObject({
+      web_search: false,
+      reasoning_summary: ReasoningSummary.none,
+    });
+    expect(options.modelOptions).not.toHaveProperty('useResponsesApi');
+  });
+
+  it('keeps the default reasoning summary on Responses when search is disabled', async () => {
+    const params = createParams({ OPENAI_API_KEY: 'sk-test' });
+    params.req.body.endpoint = EModelEndpoint.openAI;
+    params.model_parameters = { model: 'gpt-4', web_search: false };
+    params.req.config = {
+      endpoints: {
+        [EModelEndpoint.openAI]: {
+          defaultWebSearch: true,
+          defaultReasoningSummary: ReasoningSummary.auto,
+        },
+      },
+    } as unknown as BaseInitializeParams['req']['config'];
+
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    const options = mockGetOpenAIConfig.mock.calls[0][1] as {
+      modelOptions: Record<string, unknown>;
+    };
+    expect(options.modelOptions).toMatchObject({
+      web_search: false,
+      reasoning_summary: ReasoningSummary.auto,
+      useResponsesApi: true,
+    });
+  });
+
+  it('preserves an explicit Responses API opt-out', async () => {
+    const params = createParams({ OPENAI_API_KEY: 'sk-test' });
+    params.req.body.endpoint = EModelEndpoint.openAI;
+    params.model_parameters = {
+      model: 'gpt-4',
+      web_search: false,
+      useResponsesApi: false,
+    };
+    params.req.config = {
+      endpoints: {
+        [EModelEndpoint.openAI]: {
+          defaultReasoningSummary: ReasoningSummary.auto,
+        },
+      },
+    } as unknown as BaseInitializeParams['req']['config'];
+
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    const options = mockGetOpenAIConfig.mock.calls[0][1] as {
+      modelOptions: Record<string, unknown>;
+    };
+    expect(options.modelOptions).toMatchObject({
+      reasoning_summary: ReasoningSummary.auto,
+      useResponsesApi: false,
+    });
   });
 });

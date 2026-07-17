@@ -176,7 +176,32 @@ export async function initializeOpenAI({
     throw new Error(`${endpoint} API Key not provided.`);
   }
 
+  const isDirectOpenAIConversation =
+    endpoint === EModelEndpoint.openAI && req.body.endpoint === EModelEndpoint.openAI;
+  const configuredReasoningSummary =
+    model_parameters?.reasoning_summary === undefined
+      ? openAIConfig?.defaultReasoningSummary
+      : model_parameters.reasoning_summary;
+  const defaultModelParameters = isDirectOpenAIConversation
+    ? {
+        ...(model_parameters?.web_search === undefined &&
+        openAIConfig?.defaultWebSearch !== undefined
+          ? { web_search: openAIConfig.defaultWebSearch }
+          : {}),
+        ...(model_parameters?.reasoning_summary === undefined &&
+        openAIConfig?.defaultReasoningSummary !== undefined
+          ? { reasoning_summary: openAIConfig.defaultReasoningSummary }
+          : {}),
+        ...(model_parameters?.useResponsesApi === undefined &&
+        typeof configuredReasoningSummary === 'string' &&
+        configuredReasoningSummary.length > 0
+          ? { useResponsesApi: true }
+          : {}),
+      }
+    : {};
+
   const modelOptions = {
+    ...defaultModelParameters,
     ...(model_parameters ?? {}),
     model: modelName,
     user: req.user?.id,
