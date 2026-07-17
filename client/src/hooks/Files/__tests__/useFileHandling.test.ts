@@ -1,4 +1,4 @@
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, waitFor } from '@testing-library/react';
 import {
   Constants,
   EToolResources,
@@ -477,5 +477,30 @@ describe('useFileHandling', () => {
     expect(forms[1].get('file_fallback')).toBe('text');
     expect(forms[2].get('tool_resource')).toBe(EToolResources.context);
     expect(forms[2].get('file_fallback')).toBeNull();
+  });
+
+  it('rejects an unsupported automatic selection with a localized validation error', async () => {
+    const unsupported = new File(['archive'], 'archive.bin', {
+      type: 'application/octet-stream',
+    });
+
+    const useFileHandling = await loadHook();
+    const { result } = renderHook(() =>
+      useFileHandling({
+        autoRouteContext: {
+          provider: 'unknown',
+          useResponsesApi: false,
+          contextEnabled: false,
+        },
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleFiles([unsupported], AUTO_UPLOAD_RESOURCE);
+    });
+
+    expect(mockMutate).not.toHaveBeenCalled();
+    expect(mockValidateFiles).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockLocalize).toHaveBeenCalledWith('com_error_files_validation'));
   });
 });

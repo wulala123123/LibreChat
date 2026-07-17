@@ -337,7 +337,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         ? fileList.find((file) => resolveAutoRoute(file).kind === 'unsupported')
         : undefined;
       if (unsupportedFile) {
-        setError(`Unsupported file type: ${unsupportedFile.type || unsupportedFile.name}`);
+        setError('com_error_files_validation');
         setFilesLoading(false);
         return;
       }
