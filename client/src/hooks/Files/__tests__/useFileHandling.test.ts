@@ -31,6 +31,10 @@ beforeAll(() => {
 const mockShowToast = jest.fn();
 const mockSetFilesLoading = jest.fn();
 const mockMutate = jest.fn();
+const mockAddFile = jest.fn();
+const mockReplaceFile = jest.fn();
+const mockUpdateFileById = jest.fn();
+const mockDeleteFileById = jest.fn();
 const mockProcessFileForUpload = jest.fn(
   async (_file: File, _quality?: number, _onProgress?: (progress: number) => void) => _file,
 );
@@ -109,10 +113,10 @@ jest.mock('../useClientResize', () => ({
 jest.mock('../useUpdateFiles', () => ({
   __esModule: true,
   default: jest.fn(() => ({
-    addFile: jest.fn(),
-    replaceFile: jest.fn(),
-    updateFileById: jest.fn(),
-    deleteFileById: jest.fn(),
+    addFile: mockAddFile,
+    replaceFile: mockReplaceFile,
+    updateFileById: mockUpdateFileById,
+    deleteFileById: mockDeleteFileById,
   })),
 }));
 
@@ -568,6 +572,10 @@ describe('useFileHandling', () => {
     expect(mockValidateFiles).not.toHaveBeenCalled();
     expect(global.URL.createObjectURL).not.toHaveBeenCalled();
     expect(mockMutate).not.toHaveBeenCalled();
+    expect(mockAddFile).not.toHaveBeenCalled();
+    expect(mockReplaceFile).not.toHaveBeenCalled();
+    expect(mockUpdateFileById).not.toHaveBeenCalled();
+    expect(mockDeleteFileById).not.toHaveBeenCalled();
     await waitFor(() => expect(mockLocalize).toHaveBeenCalledWith('com_error_files_validation'));
   });
 });

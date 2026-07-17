@@ -306,6 +306,27 @@ describe('AttachFileMenu', () => {
       expect(acceptTokens).not.toContain('video/*');
     });
 
+    it('excludes context-only documents from a finite provider picker filter', () => {
+      const docx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      setupMocks({ provider: EModelEndpoint.openAI });
+      renderMenu({
+        endpointType: EModelEndpoint.openAI,
+        endpointFileConfig: {
+          supportedMimeTypes: [/^image\/(jpeg|png)$/, new RegExp(`^${docx}$`)],
+        },
+      });
+      openMenu();
+
+      const accept = captureTransientAccept(() =>
+        fireEvent.click(screen.getByText('Upload files')),
+      );
+      const acceptTokens = accept?.split(',') ?? [];
+
+      expect(acceptTokens).toContain('image/*');
+      expect(acceptTokens).not.toContain('.docx');
+      expect(acceptTokens).not.toContain(docx);
+    });
+
     it('leaves the picker unrestricted for an unsafe configured MIME allowlist', () => {
       setupMocks({ provider: EModelEndpoint.openAI });
       renderMenu({
@@ -620,6 +641,26 @@ describe('AttachFileMenu', () => {
           expect.any(Object),
         ),
       );
+      expect(mockUseSharePointFileHandlingNoChatContext).not.toHaveBeenCalledWith(
+        { toolResource: AUTO_UPLOAD_RESOURCE },
+        expect.any(Object),
+      );
+    });
+
+    it('does not expose a canceled local automatic selection to SharePoint', () => {
+      setupMocks({ provider: EModelEndpoint.openAI });
+      mockUseGetStartupConfig.mockReturnValue({
+        data: { sharePointFilePickerEnabled: true },
+      });
+
+      renderMenu({ endpointType: EModelEndpoint.openAI });
+      openMenu();
+      mockUseSharePointFileHandlingNoChatContext.mockClear();
+
+      fireEvent.click(screen.getByText('Upload files'));
+      fireEvent.click(screen.getByRole('button', { name: /attach file options/i }));
+
+      expect(mockUseSharePointFileHandlingNoChatContext).toHaveBeenCalled();
       expect(mockUseSharePointFileHandlingNoChatContext).not.toHaveBeenCalledWith(
         { toolResource: AUTO_UPLOAD_RESOURCE },
         expect.any(Object),

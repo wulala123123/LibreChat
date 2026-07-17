@@ -60,7 +60,10 @@ type FileUploadType =
 const fileTypeCapabilities: Record<FileUploadType, MimeUploadCapability> = {
   image: { categories: ['image'] },
   document: { categories: ['document'] },
-  image_document: { categories: ['image', 'document'] },
+  image_document: {
+    categories: ['image', 'document'],
+    documentMimeTypes: ['application/pdf'],
+  },
   image_document_extended: {
     categories: ['image', 'document'],
     documentMimeTypes: bedrockDocumentMimeTypes,
@@ -130,7 +133,8 @@ const AttachFileMenu = ({
   const [ephemeralAgent, setEphemeralAgent] = useRecoilState(
     ephemeralAgentByConvoId(conversationId),
   );
-  const toolResourceRef = useRef<EToolResources | typeof AUTO_UPLOAD_RESOURCE | undefined>();
+  const localToolResourceRef = useRef<EToolResources | typeof AUTO_UPLOAD_RESOURCE | undefined>();
+  const sharePointToolResourceRef = useRef<EToolResources | undefined>();
   const { agentsConfig } = useGetAgentsConfig();
   const { data: startupConfig } = useGetStartupConfig();
   const { data: fileConfig = null } = useGetFileConfig({
@@ -224,7 +228,7 @@ const AttachFileMenu = ({
   );
   const { handleSharePointFiles, isProcessing, downloadProgress } =
     useSharePointFileHandlingNoChatContext(
-      { toolResource: toolResourceRef.current },
+      { toolResource: sharePointToolResourceRef.current },
       { files, setFiles, setFilesLoading, conversation },
     );
 
@@ -242,19 +246,23 @@ const AttachFileMenu = ({
   );
 
   const dropdownItems = useMemo(() => {
-    const setToolResource = (value: EToolResources | undefined) => {
-      toolResourceRef.current = value;
+    const setLocalToolResource = (value: EToolResources) => {
+      localToolResourceRef.current = value;
+    };
+    const setSharePointToolResource = (value: EToolResources | undefined) => {
+      sharePointToolResourceRef.current = value;
     };
 
     const createExplicitToolItems = (
       onAction: (fileType?: FileUploadType) => void,
+      setToolResource: (value: EToolResources) => void,
     ): MenuItemProps[] => {
       const items: MenuItemProps[] = [];
       if (capabilities.fileSearchEnabled && fileSearchAllowedByAgent) {
         items.push({
           label: localize('com_ui_upload_file_search'),
           onClick: () => {
-            toolResourceRef.current = EToolResources.file_search;
+            setToolResource(EToolResources.file_search);
             setEphemeralAgent((prev) => ({
               ...prev,
               [EToolResources.file_search]: true,
@@ -268,7 +276,7 @@ const AttachFileMenu = ({
         items.push({
           label: localize('com_ui_upload_code_environment'),
           onClick: () => {
-            toolResourceRef.current = EToolResources.execute_code;
+            setToolResource(EToolResources.execute_code);
             setEphemeralAgent((prev) => ({
               ...prev,
               [EToolResources.execute_code]: true,
@@ -292,7 +300,7 @@ const AttachFileMenu = ({
         items.push({
           label: localize('com_ui_upload_provider'),
           onClick: () => {
-            setToolResource(undefined);
+            setSharePointToolResource(undefined);
             onAction(providerFileType);
           },
           icon: <FileImageIcon className="icon-md" />,
@@ -301,7 +309,7 @@ const AttachFileMenu = ({
         items.push({
           label: localize('com_ui_upload_image_input'),
           onClick: () => {
-            setToolResource(undefined);
+            setSharePointToolResource(undefined);
             onAction('image');
           },
           icon: <ImageUpIcon className="icon-md" />,
@@ -312,26 +320,26 @@ const AttachFileMenu = ({
         items.push({
           label: localize('com_ui_upload_ocr_text'),
           onClick: () => {
-            setToolResource(EToolResources.context);
+            setSharePointToolResource(EToolResources.context);
             onAction();
           },
           icon: <FileType2Icon className="icon-md" />,
         });
       }
 
-      return [...items, ...createExplicitToolItems(onAction)];
+      return [...items, ...createExplicitToolItems(onAction, setSharePointToolResource)];
     };
 
     const localItems: MenuItemProps[] = [
       {
         label: localize('com_ui_upload_files'),
         onClick: () => {
-          toolResourceRef.current = AUTO_UPLOAD_RESOURCE;
+          localToolResourceRef.current = AUTO_UPLOAD_RESOURCE;
           handleUploadClick(providerFileType, autoAccept);
         },
         icon: <FileUpIcon className="icon-md" />,
       },
-      ...createExplicitToolItems(handleUploadClick),
+      ...createExplicitToolItems(handleUploadClick, setLocalToolResource),
     ];
 
     if (sharePointEnabled) {
@@ -402,8 +410,8 @@ const AttachFileMenu = ({
       <FileUpload
         ref={inputRef}
         handleFileChange={(e) => {
-          handleFileChange(e, toolResourceRef.current);
-          toolResourceRef.current = undefined;
+          handleFileChange(e, localToolResourceRef.current);
+          localToolResourceRef.current = undefined;
         }}
       >
         <DropdownPopup
