@@ -1,10 +1,10 @@
-# Permanent Keys, Chinese Titles, and Model Ordering Implementation Plan
+# Permanent Keys, Chinese Titles, Native Search, Reasoning Summaries, and Model Ordering Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Deploy a maintainable LibreChat customization that forces permanent per-user provider keys, generates accurate Simplified Chinese conversation titles, and lists `GPT Image 2` after the OpenAI text models.
+**Goal:** Deploy a maintainable LibreChat customization that forces permanent per-user provider keys, generates accurate Simplified Chinese conversation titles, enables native web search and official reasoning summaries by default for OpenAI text conversations, and lists `GPT Image 2` after the text models.
 
-**Architecture:** Enforce permanent keys at both the React dialog and authenticated keys API. Keep title behavior in the deployment configuration, and change only the endpoint submenu ordering in the client. Build the frontend on the workstation, then create a small server-side overlay image from the pinned official LibreChat image so the production server does not perform a memory-intensive application build.
+**Architecture:** Enforce permanent keys at both the React dialog and authenticated keys API. Add typed built-in OpenAI deployment defaults that are applied only when a conversation does not explicitly set search or reasoning-summary options, and explicitly disable both defaults for title generation. Keep the Chinese title prompt and image Agent mapping in versioned YAML, build all changed packages on the workstation, then create a small server-side overlay image from the pinned official LibreChat image so production does not perform a memory-intensive application build.
 
 **Tech Stack:** React 18, TypeScript, Express, Jest, Docker/Compose, MongoDB, YAML, PowerShell, SSH.
 
@@ -16,10 +16,18 @@
 - Modify `api/server/routes/__tests__/keys.spec.js`: prove client-supplied expiration is ignored.
 - Modify `client/src/components/Input/SetKeyDialog/SetKeyDialog.tsx`: remove the expiration selector and always request permanent storage.
 - Create `client/src/components/Input/SetKeyDialog/__tests__/SetKeyDialog.spec.tsx`: verify the selector is absent and submission uses `null` expiration.
+- Modify `packages/data-provider/src/config.ts`: add typed OpenAI defaults for native web search and reasoning summaries.
+- Modify `packages/data-provider/src/config.spec.ts`: validate both OpenAI default fields and reject invalid summary modes.
+- Modify `packages/data-provider/src/schemas.ts`: preserve the explicit empty reasoning-summary sentinel through conversation parsing.
+- Modify `packages/data-provider/src/schemas.spec.ts`: prove an explicit summary opt-out survives parsing while an absent value stays absent.
+- Modify `packages/api/src/endpoints/openai/initialize.ts`: apply deployment defaults only when conversation parameters are undefined.
+- Modify `packages/api/src/endpoints/openai/initialize.spec.ts`: prove defaults and explicit user disable values have the correct precedence.
+- Modify `api/server/controllers/agents/client.js`: disable web search and reasoning summaries for title generation.
+- Modify `api/server/controllers/agents/client.test.js`: verify title provider initialization receives both explicit disable values.
 - Modify `client/src/components/Chat/Menus/Endpoints/components/EndpointItem.tsx`: render normal endpoint models before grouped model specs.
 - Modify `client/src/components/Chat/Menus/Endpoints/components/__tests__/EndpointItem.test.tsx`: verify text models precede the image spec.
-- Create `deploy/librechat-custom/Containerfile`: overlay compiled client assets and the keys route onto a pinned official image.
-- Create `deploy/librechat-custom/config.yaml`: version the production title and model-spec configuration.
+- Create `deploy/librechat-custom/Containerfile`: overlay compiled client/package assets and the two changed API controllers onto a pinned official image.
+- Create `deploy/librechat-custom/config.yaml`: version the production title, OpenAI defaults, and model-spec configuration.
 - Create `deploy/librechat-custom/compose.cloud.yml`: version the production API image override.
 
 ### Task 1: Install Exact Dependencies
@@ -244,7 +252,403 @@ git add client/src/components/Input/SetKeyDialog/SetKeyDialog.tsx client/src/com
 git commit -m "feat: remove provider key expiration controls"
 ```
 
-### Task 4: Put the Image Spec After Text Models
+### Task 4: Add OpenAI Native Feature Defaults
+
+**Files:**
+- Modify: `packages/data-provider/src/config.spec.ts`
+- Modify: `packages/data-provider/src/config.ts`
+- Modify: `packages/data-provider/src/schemas.spec.ts`
+- Modify: `packages/data-provider/src/schemas.ts`
+- Modify: `packages/api/src/endpoints/openai/initialize.spec.ts`
+- Modify: `packages/api/src/endpoints/openai/initialize.ts`
+
+- [ ] **Step 1: Add failing configuration and conversation-schema tests**
+
+Add this focused suite to `packages/data-provider/src/config.spec.ts`:
+
+```ts
+describe('openAIEndpointSchema', () => {
+  it('preserves native feature defaults', () => {
+    const result = configSchema.safeParse({
+      version: '1.0',
+      endpoints: {
+        openAI: {
+          defaultWebSearch: true,
+          defaultReasoningSummary: 'auto',
+        },
+      },
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) {
+      return;
+    }
+    expect(result.data.endpoints?.openAI).toMatchObject({
+      defaultWebSearch: true,
+      defaultReasoningSummary: 'auto',
+    });
+  });
+
+  it('rejects an invalid reasoning summary default', () => {
+    const result = configSchema.safeParse({
+      version: '1.0',
+      endpoints: {
+        openAI: { defaultReasoningSummary: 'full-chain-of-thought' },
+      },
+    });
+
+    expect(result.success).toBe(false);
+  });
+});
+```
+
+Add `ReasoningSummary` and `openAISchema` to the existing import from `./schemas` in `packages/data-provider/src/schemas.spec.ts`, then add:
+
+```ts
+describe('openAISchema reasoning summary opt-out', () => {
+  it('preserves an explicit empty reasoning summary value', () => {
+    const result = openAISchema.parse({
+      model: 'gpt-5',
+      reasoning_summary: ReasoningSummary.none,
+    });
+
+    expect(result).toHaveProperty('reasoning_summary', ReasoningSummary.none);
+  });
+
+  it('keeps an absent reasoning summary value absent', () => {
+    const result = openAISchema.parse({ model: 'gpt-5' });
+
+    expect(result).not.toHaveProperty('reasoning_summary');
+  });
+});
+```
+
+- [ ] **Step 2: Add failing initialization precedence tests**
+
+Import `ReasoningSummary` in `packages/api/src/endpoints/openai/initialize.spec.ts`:
+
+```ts
+import { AuthType, EModelEndpoint, ReasoningSummary } from 'librechat-data-provider';
+```
+
+Then add:
+
+```ts
+describe('initializeOpenAI - deployment defaults', () => {
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('applies native feature defaults when conversation values are undefined', async () => {
+    const params = createParams({ OPENAI_API_KEY: 'sk-test' });
+    params.req.body.endpoint = EModelEndpoint.openAI;
+    params.req.config = {
+      endpoints: {
+        [EModelEndpoint.openAI]: {
+          defaultWebSearch: true,
+          defaultReasoningSummary: ReasoningSummary.auto,
+        },
+      },
+    } as unknown as BaseInitializeParams['req']['config'];
+
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    const options = mockGetOpenAIConfig.mock.calls[0][1] as {
+      modelOptions: Record<string, unknown>;
+    };
+    expect(options.modelOptions).toMatchObject({
+      model: 'gpt-4',
+      web_search: true,
+      reasoning_summary: ReasoningSummary.auto,
+      useResponsesApi: true,
+    });
+  });
+
+  it('keeps explicit conversation disable values authoritative', async () => {
+    const params = createParams({ OPENAI_API_KEY: 'sk-test' });
+    params.req.body.endpoint = EModelEndpoint.openAI;
+    params.model_parameters = {
+      model: 'gpt-4',
+      web_search: false,
+      reasoning_summary: ReasoningSummary.none,
+    };
+    params.req.config = {
+      endpoints: {
+        [EModelEndpoint.openAI]: {
+          defaultWebSearch: true,
+          defaultReasoningSummary: ReasoningSummary.auto,
+        },
+      },
+    } as unknown as BaseInitializeParams['req']['config'];
+
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    const options = mockGetOpenAIConfig.mock.calls[0][1] as {
+      modelOptions: Record<string, unknown>;
+    };
+    expect(options.modelOptions).toMatchObject({
+      web_search: false,
+      reasoning_summary: ReasoningSummary.none,
+    });
+    expect(options.modelOptions).not.toHaveProperty('useResponsesApi');
+  });
+
+  it('keeps the default reasoning summary on Responses when search is disabled', async () => {
+    const params = createParams({ OPENAI_API_KEY: 'sk-test' });
+    params.req.body.endpoint = EModelEndpoint.openAI;
+    params.model_parameters = { model: 'gpt-4', web_search: false };
+    params.req.config = {
+      endpoints: {
+        [EModelEndpoint.openAI]: {
+          defaultWebSearch: true,
+          defaultReasoningSummary: ReasoningSummary.auto,
+        },
+      },
+    } as unknown as BaseInitializeParams['req']['config'];
+
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    const options = mockGetOpenAIConfig.mock.calls[0][1] as {
+      modelOptions: Record<string, unknown>;
+    };
+    expect(options.modelOptions).toMatchObject({
+      web_search: false,
+      reasoning_summary: ReasoningSummary.auto,
+      useResponsesApi: true,
+    });
+  });
+
+  it('does not apply text-conversation defaults to an OpenAI-backed Agent', async () => {
+    const params = createParams({ OPENAI_API_KEY: 'sk-test' });
+    params.req.body.endpoint = EModelEndpoint.agents;
+    params.req.config = {
+      endpoints: {
+        [EModelEndpoint.openAI]: {
+          defaultWebSearch: true,
+          defaultReasoningSummary: ReasoningSummary.auto,
+        },
+      },
+    } as unknown as BaseInitializeParams['req']['config'];
+
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    const options = mockGetOpenAIConfig.mock.calls[0][1] as {
+      modelOptions: Record<string, unknown>;
+    };
+    expect(options.modelOptions).not.toHaveProperty('web_search');
+    expect(options.modelOptions).not.toHaveProperty('reasoning_summary');
+  });
+});
+```
+
+- [ ] **Step 3: Run the schema and initialization tests and verify RED**
+
+```powershell
+Set-Location packages/data-provider
+npx jest src/config.spec.ts src/schemas.spec.ts --runInBand --coverage=false
+Set-Location ../api
+npx jest src/endpoints/openai/initialize.spec.ts --runInBand --coverage=false
+Set-Location ../..
+```
+
+Expected: the configuration tests fail because the new fields are stripped or accepted without validation, the conversation-schema test fails because the explicit empty sentinel is removed, and the initialization suite fails because defaults are absent from `modelOptions`.
+
+- [ ] **Step 4: Add the typed built-in OpenAI configuration and preserve explicit opt-out**
+
+Add `eReasoningSummarySchema` to the schema imports in `packages/data-provider/src/config.ts`, then define the specialized schema immediately after `baseEndpointSchema`:
+
+```ts
+export const openAIEndpointSchema = baseEndpointSchema.extend({
+  defaultWebSearch: z.boolean().optional(),
+  defaultReasoningSummary: eReasoningSummarySchema.optional(),
+});
+
+export type TOpenAIEndpoint = z.infer<typeof openAIEndpointSchema>;
+```
+
+In `configSchema`, change only the built-in OpenAI entry:
+
+```ts
+[EModelEndpoint.openAI]: openAIEndpointSchema.optional(),
+```
+
+In `packages/data-provider/src/schemas.ts`, replace the current `openAISchema` transform with:
+
+```ts
+export const openAISchema = openAIBaseSchema
+  .transform((obj: Partial<TConversation>) => {
+    const parsed = removeNullishValues(obj, true);
+    if (obj.reasoning_summary === ReasoningSummary.none) {
+      parsed.reasoning_summary = ReasoningSummary.none;
+    }
+    return parsed;
+  })
+  .catch(() => ({}));
+```
+
+This keeps the explicit empty enum sentinel long enough for the server to distinguish “user chose none” from “no conversation value exists,” while continuing to remove unrelated empty strings.
+
+- [ ] **Step 5: Apply defaults without overriding conversation values**
+
+In `packages/api/src/endpoints/openai/initialize.ts`, replace the `modelOptions` construction with:
+
+```ts
+const isDirectOpenAIConversation =
+  endpoint === EModelEndpoint.openAI && req.body.endpoint === EModelEndpoint.openAI;
+const configuredReasoningSummary =
+  model_parameters?.reasoning_summary === undefined
+    ? openAIConfig?.defaultReasoningSummary
+    : model_parameters.reasoning_summary;
+
+const defaultModelParameters =
+  isDirectOpenAIConversation
+    ? {
+        ...(model_parameters?.web_search === undefined &&
+        openAIConfig?.defaultWebSearch !== undefined
+          ? { web_search: openAIConfig.defaultWebSearch }
+          : {}),
+        ...(model_parameters?.reasoning_summary === undefined &&
+        openAIConfig?.defaultReasoningSummary !== undefined
+          ? { reasoning_summary: openAIConfig.defaultReasoningSummary }
+          : {}),
+        ...(model_parameters?.useResponsesApi === undefined &&
+        typeof configuredReasoningSummary === 'string' &&
+        configuredReasoningSummary.length > 0
+          ? { useResponsesApi: true }
+          : {}),
+      }
+    : {};
+
+const modelOptions = {
+  ...defaultModelParameters,
+  ...(model_parameters ?? {}),
+  model: modelName,
+  user: req.user?.id,
+};
+```
+
+The request and provider guard prevents an `openAI` deployment default from leaking into Azure initialization or an OpenAI-backed Agent such as `GPT Image 2`. Checking for `undefined` preserves explicit `false` and the empty `ReasoningSummary.none` value. A non-empty effective summary opts into Responses API only when the conversation has not explicitly selected an API mode, so turning off search does not also turn off summaries.
+
+- [ ] **Step 6: Run both focused suites and verify GREEN**
+
+```powershell
+Set-Location packages/data-provider
+npx jest src/config.spec.ts src/schemas.spec.ts --runInBand --coverage=false
+Set-Location ../api
+npx jest src/endpoints/openai/initialize.spec.ts --runInBand --coverage=false
+Set-Location ../..
+```
+
+Expected: both suites PASS.
+
+- [ ] **Step 7: Commit the native feature defaults**
+
+```powershell
+git add packages/data-provider/src/config.ts packages/data-provider/src/config.spec.ts packages/data-provider/src/schemas.ts packages/data-provider/src/schemas.spec.ts packages/api/src/endpoints/openai/initialize.ts packages/api/src/endpoints/openai/initialize.spec.ts
+git commit -m "feat: add OpenAI native feature defaults"
+```
+
+### Task 5: Keep Title Generation Off the Native Feature Path
+
+**Files:**
+- Modify: `api/server/controllers/agents/client.test.js`
+- Modify: `api/server/controllers/agents/client.js`
+
+- [ ] **Step 1: Add a failing title-initialization test**
+
+Add this import near the top of `client.test.js`:
+
+```js
+const { providerConfigMap } = require('@librechat/api');
+```
+
+Add the following test to the existing `AgentClient - titleConvo` suite:
+
+```js
+it('disables native search and reasoning summaries for title initialization', async () => {
+  const originalGetOptions = providerConfigMap[EModelEndpoint.openAI];
+  const getOptions = jest.fn(originalGetOptions);
+  providerConfigMap[EModelEndpoint.openAI] = getOptions;
+
+  try {
+    await client.titleConvo({
+      text: 'Test conversation text',
+      abortController: new AbortController(),
+    });
+
+    expect(getOptions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model_parameters: expect.objectContaining({
+          model: 'gpt-3.5-turbo',
+          web_search: false,
+          reasoning_summary: '',
+        }),
+      }),
+    );
+  } finally {
+    providerConfigMap[EModelEndpoint.openAI] = originalGetOptions;
+  }
+});
+```
+
+- [ ] **Step 2: Run the title suite and verify RED**
+
+```powershell
+Set-Location api
+npx jest server/controllers/agents/client.test.js --runInBand --coverage=false
+Set-Location ..
+```
+
+Expected: FAIL because title `model_parameters` contain only `model`.
+
+- [ ] **Step 3: Explicitly disable both defaults for titles**
+
+In `AgentClient.titleConvo`, initialize `clientOptions` as:
+
+```js
+let clientOptions = {
+  model: agent.model || agent.model_parameters.model,
+  web_search: false,
+  reasoning_summary: '',
+};
+```
+
+This explicit state is consumed before the deployment defaults are considered. It does not affect the main conversation run.
+
+- [ ] **Step 4: Run the title suite and verify GREEN**
+
+```powershell
+Set-Location api
+npx jest server/controllers/agents/client.test.js --runInBand --coverage=false
+Set-Location ..
+```
+
+Expected: all `AgentClient - titleConvo` tests PASS.
+
+- [ ] **Step 5: Commit title isolation**
+
+```powershell
+git add api/server/controllers/agents/client.js api/server/controllers/agents/client.test.js
+git commit -m "fix: keep title generation off native features"
+```
+
+### Task 6: Put the Image Spec After Text Models
 
 **Files:**
 - Modify: `client/src/components/Chat/Menus/Endpoints/components/__tests__/EndpointItem.test.tsx`
@@ -350,7 +754,7 @@ git add client/src/components/Chat/Menus/Endpoints/components/EndpointItem.tsx c
 git commit -m "fix: list grouped image model after endpoint models"
 ```
 
-### Task 5: Add Versioned Deployment Inputs
+### Task 7: Add Versioned Deployment Inputs
 
 **Files:**
 - Create: `deploy/librechat-custom/Containerfile`
@@ -364,7 +768,10 @@ ARG BASE_IMAGE=registry.librechat.ai/danny-avila/librechat@sha256:c5db3331b845e1
 FROM ${BASE_IMAGE}
 
 COPY --chown=node:node client-dist/ /app/client/dist/
+COPY --chown=node:node data-provider-dist/ /app/packages/data-provider/dist/
+COPY --chown=node:node packages-api-dist/ /app/packages/api/dist/
 COPY --chown=node:node keys.js /app/api/server/routes/keys.js
+COPY --chown=node:node client.js /app/api/server/controllers/agents/client.js
 ```
 
 - [ ] **Step 2: Create the versioned cloud configuration**
@@ -385,6 +792,9 @@ endpoints:
 
       对话：
       {convo}
+  openAI:
+    defaultWebSearch: true
+    defaultReasoningSummary: "auto"
 modelSpecs:
   addedEndpoints:
     - "openAI"
@@ -432,11 +842,12 @@ networks:
 - [ ] **Step 4: Validate deployment inputs**
 
 ```powershell
+npm run build:data-provider
 node -e "const fs=require('fs');const yaml=require('js-yaml');const {configSchema}=require('librechat-data-provider');const value=yaml.load(fs.readFileSync('deploy/librechat-custom/config.yaml','utf8'));const result=configSchema.safeParse(value);if(!result.success){console.error(result.error);process.exit(1)}"
 git diff --check
 ```
 
-Expected: both commands exit `0`.
+Expected: all commands exit `0`; the parsed configuration retains both OpenAI default fields.
 
 - [ ] **Step 5: Commit deployment inputs**
 
@@ -445,13 +856,18 @@ git add deploy/librechat-custom/Containerfile deploy/librechat-custom/config.yam
 git commit -m "build: add versioned LibreChat overlay deployment"
 ```
 
-### Task 6: Run Full Local Verification and Build
+### Task 8: Run Full Local Verification and Build
 
 - [ ] **Step 1: Run all focused tests together**
 
 ```powershell
-Set-Location api
+Set-Location packages/data-provider
+npx jest src/config.spec.ts src/schemas.spec.ts --runInBand --coverage=false
+Set-Location ../api
+npx jest src/endpoints/openai/initialize.spec.ts --runInBand --coverage=false
+Set-Location ../../api
 npx jest server/routes/__tests__/keys.spec.js --runInBand --coverage=false
+npx jest server/controllers/agents/client.test.js --runInBand --coverage=false
 Set-Location ..\client
 npx jest src/components/Input/SetKeyDialog/__tests__/SetKeyDialog.spec.tsx src/components/Chat/Menus/Endpoints/components/__tests__/EndpointItem.test.tsx --runInBand --coverage=false
 Set-Location ..
@@ -462,8 +878,8 @@ Expected: all focused suites PASS with no test errors.
 - [ ] **Step 2: Run formatting and lint checks for changed source files**
 
 ```powershell
-npx prettier --check api/server/routes/keys.js api/server/routes/__tests__/keys.spec.js client/src/components/Input/SetKeyDialog/SetKeyDialog.tsx client/src/components/Input/SetKeyDialog/__tests__/SetKeyDialog.spec.tsx client/src/components/Chat/Menus/Endpoints/components/EndpointItem.tsx client/src/components/Chat/Menus/Endpoints/components/__tests__/EndpointItem.test.tsx
-npx eslint api/server/routes/keys.js api/server/routes/__tests__/keys.spec.js client/src/components/Input/SetKeyDialog/SetKeyDialog.tsx client/src/components/Input/SetKeyDialog/__tests__/SetKeyDialog.spec.tsx client/src/components/Chat/Menus/Endpoints/components/EndpointItem.tsx client/src/components/Chat/Menus/Endpoints/components/__tests__/EndpointItem.test.tsx
+npx prettier --check api/server/routes/keys.js api/server/routes/__tests__/keys.spec.js api/server/controllers/agents/client.js api/server/controllers/agents/client.test.js packages/data-provider/src/config.ts packages/data-provider/src/config.spec.ts packages/data-provider/src/schemas.ts packages/data-provider/src/schemas.spec.ts packages/api/src/endpoints/openai/initialize.ts packages/api/src/endpoints/openai/initialize.spec.ts client/src/components/Input/SetKeyDialog/SetKeyDialog.tsx client/src/components/Input/SetKeyDialog/__tests__/SetKeyDialog.spec.tsx client/src/components/Chat/Menus/Endpoints/components/EndpointItem.tsx client/src/components/Chat/Menus/Endpoints/components/__tests__/EndpointItem.test.tsx
+npx eslint api/server/routes/keys.js api/server/routes/__tests__/keys.spec.js api/server/controllers/agents/client.js api/server/controllers/agents/client.test.js packages/data-provider/src/config.ts packages/data-provider/src/config.spec.ts packages/data-provider/src/schemas.ts packages/data-provider/src/schemas.spec.ts packages/api/src/endpoints/openai/initialize.ts packages/api/src/endpoints/openai/initialize.spec.ts client/src/components/Input/SetKeyDialog/SetKeyDialog.tsx client/src/components/Input/SetKeyDialog/__tests__/SetKeyDialog.spec.tsx client/src/components/Chat/Menus/Endpoints/components/EndpointItem.tsx client/src/components/Chat/Menus/Endpoints/components/__tests__/EndpointItem.test.tsx
 ```
 
 Expected: exit code `0` from both commands.
@@ -480,20 +896,24 @@ Expected: exit code `0` and `client/dist/index.html` exists.
 
 ```powershell
 Test-Path client/dist/index.html
+Test-Path packages/data-provider/dist/index.js
+Test-Path packages/api/dist/index.cjs
 git status --short
 ```
 
-Expected: `True`; only known ignored build output and the unrelated `.codex-chinese-titles.yaml` remain outside committed changes.
+Expected: all three `Test-Path` calls return `True`; only known ignored build output and the unrelated `.codex-chinese-titles.yaml` remain outside committed changes.
 
-### Task 7: Back Up and Build the Overlay Image on the Server
+### Task 9: Back Up and Build the Overlay Image on the Server
 
 - [ ] **Step 1: Package and upload only the required build inputs**
 
 ```powershell
 tar -czf .codex-librechat-client-dist.tgz -C client/dist .
-ssh -i "$env:USERPROFILE\.ssh\google_compute_engine" wwwlu@136.110.120.0 "sudo rm -rf /opt/librechat/custom-build-v0.8.7-1 && sudo mkdir -p /opt/librechat/custom-build-v0.8.7-1/client-dist && sudo chown -R wwwlu:wwwlu /opt/librechat/custom-build-v0.8.7-1"
-scp -i "$env:USERPROFILE\.ssh\google_compute_engine" .codex-librechat-client-dist.tgz api/server/routes/keys.js deploy/librechat-custom/Containerfile wwwlu@136.110.120.0:/opt/librechat/custom-build-v0.8.7-1/
-ssh -i "$env:USERPROFILE\.ssh\google_compute_engine" wwwlu@136.110.120.0 "cd /opt/librechat/custom-build-v0.8.7-1 && tar -xzf .codex-librechat-client-dist.tgz -C client-dist"
+tar -czf .codex-librechat-data-provider-dist.tgz -C packages/data-provider/dist .
+tar -czf .codex-librechat-packages-api-dist.tgz -C packages/api/dist .
+ssh -i "$env:USERPROFILE\.ssh\google_compute_engine" wwwlu@136.110.120.0 "sudo rm -rf /opt/librechat/custom-build-v0.8.7-1 && sudo mkdir -p /opt/librechat/custom-build-v0.8.7-1/client-dist /opt/librechat/custom-build-v0.8.7-1/data-provider-dist /opt/librechat/custom-build-v0.8.7-1/packages-api-dist && sudo chown -R wwwlu:wwwlu /opt/librechat/custom-build-v0.8.7-1"
+scp -i "$env:USERPROFILE\.ssh\google_compute_engine" .codex-librechat-client-dist.tgz .codex-librechat-data-provider-dist.tgz .codex-librechat-packages-api-dist.tgz api/server/routes/keys.js api/server/controllers/agents/client.js deploy/librechat-custom/Containerfile wwwlu@136.110.120.0:/opt/librechat/custom-build-v0.8.7-1/
+ssh -i "$env:USERPROFILE\.ssh\google_compute_engine" wwwlu@136.110.120.0 "cd /opt/librechat/custom-build-v0.8.7-1 && tar -xzf .codex-librechat-client-dist.tgz -C client-dist && tar -xzf .codex-librechat-data-provider-dist.tgz -C data-provider-dist && tar -xzf .codex-librechat-packages-api-dist.tgz -C packages-api-dist"
 ```
 
 Expected: upload and extraction exit `0`.
@@ -501,7 +921,7 @@ Expected: upload and extraction exit `0`.
 - [ ] **Step 2: Create a timestamped production backup**
 
 ```powershell
-ssh -i "$env:USERPROFILE\.ssh\google_compute_engine" wwwlu@136.110.120.0 'set -eu; stamp=$(date +%Y%m%d-%H%M%S); dir=/opt/librechat/backups/$stamp-permanent-keys; sudo mkdir -p "$dir"; sudo cp /opt/librechat/compose.cloud.yml /opt/librechat/librechat.yaml "$dir"/; sudo sh -c "docker exec chat-mongodb mongodump --db LibreChat --archive --gzip > $dir/LibreChat.archive.gz"; echo "$dir"'
+ssh -i "$env:USERPROFILE\.ssh\google_compute_engine" wwwlu@136.110.120.0 'set -eu; stamp=$(date +%Y%m%d-%H%M%S); dir=/opt/librechat/backups/$stamp-librechat-custom; sudo mkdir -p "$dir"; sudo cp /opt/librechat/compose.cloud.yml /opt/librechat/librechat.yaml "$dir"/; sudo sh -c "docker exec chat-mongodb mongodump --db LibreChat --archive --gzip > $dir/LibreChat.archive.gz"; echo "$dir"'
 ```
 
 Expected: command prints the backup directory and its archive is non-empty.
@@ -512,17 +932,17 @@ Expected: command prints the backup directory and its archive is non-empty.
 ssh -i "$env:USERPROFILE\.ssh\google_compute_engine" wwwlu@136.110.120.0 "cd /opt/librechat/custom-build-v0.8.7-1 && sudo docker build -f Containerfile -t librechat-custom:v0.8.7-1 ."
 ```
 
-Expected: exit `0`; Docker reuses the existing pinned base image and adds only the client and route layers.
+Expected: exit `0`; Docker reuses the existing pinned base image and adds only the changed compiled assets and controller layers.
 
 - [ ] **Step 4: Inspect the image before deployment**
 
 ```powershell
-ssh -i "$env:USERPROFILE\.ssh\google_compute_engine" wwwlu@136.110.120.0 "sudo docker image inspect librechat-custom:v0.8.7-1 --format '{{.Id}} {{.RepoTags}}'; sudo docker run --rm librechat-custom:v0.8.7-1 grep -n 'expiresAt: null' /app/api/server/routes/keys.js"
+ssh -i "$env:USERPROFILE\.ssh\google_compute_engine" wwwlu@136.110.120.0 "sudo docker image inspect librechat-custom:v0.8.7-1 --format '{{.Id}} {{.RepoTags}}'; sudo docker run --rm librechat-custom:v0.8.7-1 grep -n 'expiresAt: null' /app/api/server/routes/keys.js; sudo docker run --rm librechat-custom:v0.8.7-1 grep -n 'reasoning_summary' /app/api/server/controllers/agents/client.js; sudo docker run --rm librechat-custom:v0.8.7-1 grep -q 'defaultReasoningSummary' /app/packages/data-provider/dist/index.js"
 ```
 
-Expected: image ID and tag are printed; `keys.js` contains the permanent-expiration enforcement.
+Expected: image ID and tag are printed; the route contains permanent-expiration enforcement, the title controller contains its summary opt-out, and the compiled schema contains `defaultReasoningSummary`.
 
-### Task 8: Validate Configuration and Deploy
+### Task 10: Validate Configuration and Deploy
 
 - [ ] **Step 1: Upload new configuration files without replacing live files**
 
@@ -558,12 +978,12 @@ Expected: `LibreChat` is recreated from `librechat-custom:v0.8.7-1`; database an
 Run this only if the recreated API does not become healthy:
 
 ```powershell
-ssh -i "$env:USERPROFILE\.ssh\google_compute_engine" wwwlu@136.110.120.0 'set -eu; backup=$(ls -dt /opt/librechat/backups/*-permanent-keys | head -n 1); sudo cp "$backup/librechat.yaml" /opt/librechat/librechat.yaml; sudo cp "$backup/compose.cloud.yml" /opt/librechat/compose.cloud.yml; cd /opt/librechat; sudo docker compose -f docker-compose.yml -f compose.cloud.yml up -d --no-deps --force-recreate api'
+ssh -i "$env:USERPROFILE\.ssh\google_compute_engine" wwwlu@136.110.120.0 'set -eu; backup=$(ls -dt /opt/librechat/backups/*-librechat-custom | head -n 1); sudo cp "$backup/librechat.yaml" /opt/librechat/librechat.yaml; sudo cp "$backup/compose.cloud.yml" /opt/librechat/compose.cloud.yml; cd /opt/librechat; sudo docker compose -f docker-compose.yml -f compose.cloud.yml up -d --no-deps --force-recreate api'
 ```
 
 Expected: Compose restores the official image configuration and recreates only the API service. The MongoDB archive remains available but does not need restoration because this customization has no schema migration.
 
-### Task 9: Production Verification and Cleanup
+### Task 11: Production Verification and Cleanup
 
 - [ ] **Step 1: Verify container, HTTP, and TLS health**
 
@@ -597,12 +1017,17 @@ Open `https://llm.webui123.xyz` and confirm:
 
 - the Key dialog has no expiration dropdown and reports that the key never expires;
 - OpenAI lists `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, then `GPT Image 2`;
-- a new Chinese test message receives a meaningful Chinese conversation title that is not the title instruction.
+- a new Chinese test message receives a meaningful Chinese conversation title that is not the title instruction;
+- asking a current-information question with one of the four text models produces a visible native web-search call and source annotations without configuring Tavily or Serper;
+- asking a reasoning-heavy question displays a collapsible reasoning summary when sub2api returns one, while never claiming to expose the model's private chain of thought;
+- the image Agent still generates an image and does not inherit either OpenAI text-conversation default.
 
 - [ ] **Step 5: Remove temporary transfer artifacts**
 
 ```powershell
 Remove-Item -LiteralPath .codex-librechat-client-dist.tgz -Force
+Remove-Item -LiteralPath .codex-librechat-data-provider-dist.tgz -Force
+Remove-Item -LiteralPath .codex-librechat-packages-api-dist.tgz -Force
 if (Test-Path .codex-chinese-titles.yaml) { Remove-Item -LiteralPath .codex-chinese-titles.yaml -Force }
 ssh -i "$env:USERPROFILE\.ssh\google_compute_engine" wwwlu@136.110.120.0 "sudo rm -f /tmp/librechat.yaml.new /tmp/compose.cloud.yml.new /tmp/librechat.yaml.chinese-titles"
 git status --short
@@ -610,7 +1035,7 @@ git status --short
 
 Expected: temporary files are absent and the tracked worktree is clean.
 
-### Task 10: Document the Upgrade Command Sequence
+### Task 12: Document the Upgrade Command Sequence
 
 - [ ] **Step 1: Record the immutable image and base digest**
 
