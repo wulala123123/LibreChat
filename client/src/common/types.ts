@@ -589,6 +589,7 @@ export interface ExtendedFile {
   attached?: boolean;
   embedded?: boolean;
   tool_resource?: string;
+  preparePdfFallback?: boolean;
   metadata?: t.TFile['metadata'];
 }
 

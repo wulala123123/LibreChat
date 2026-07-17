@@ -1,5 +1,14 @@
 import { renderHook, act } from '@testing-library/react';
-import { Constants, EModelEndpoint, getEndpointFileConfig } from 'librechat-data-provider';
+import {
+  Constants,
+  EToolResources,
+  EModelEndpoint,
+  mergeFileConfig,
+  getEndpointFileConfig,
+} from 'librechat-data-provider';
+import { AUTO_UPLOAD_RESOURCE } from '~/utils/files';
+
+const mockFileConfig = mergeFileConfig(undefined);
 
 beforeAll(() => {
   global.URL.createObjectURL = jest.fn(() => 'blob:mock-url');
@@ -64,7 +73,7 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 
 jest.mock('~/data-provider', () => ({
-  useGetFileConfig: jest.fn(() => ({ data: null })),
+  useGetFileConfig: jest.fn(() => ({ data: mockFileConfig })),
   useUploadFileMutation: jest.fn((_opts: Record<string, unknown>) => ({
     mutate: mockMutate,
   })),
@@ -107,6 +116,8 @@ jest.mock('../useUpdateFiles', () => ({
 }));
 
 jest.mock('~/utils', () => ({
+  AUTO_UPLOAD_RESOURCE: jest.requireActual('~/utils/files').AUTO_UPLOAD_RESOURCE,
+  getAutoUploadRoute: jest.requireActual('~/utils/files').getAutoUploadRoute,
   logger: { log: jest.fn() },
   validateFiles: jest.fn(() => true),
   cachePreview: jest.fn(),
@@ -161,7 +172,7 @@ describe('useFileHandling', () => {
       const configResult = getEndpointFileConfig({
         endpoint: 'openAI',
         endpointType: 'custom',
-        fileConfig: null,
+        fileConfig: mockFileConfig,
       });
       expect(validateCall.endpointFileConfig).toEqual(configResult);
     });
@@ -189,7 +200,7 @@ describe('useFileHandling', () => {
       const agentsConfig = getEndpointFileConfig({
         endpoint: EModelEndpoint.agents,
         endpointType: EModelEndpoint.agents,
-        fileConfig: null,
+        fileConfig: mockFileConfig,
       });
       expect(validateCall.endpointFileConfig).toEqual(agentsConfig);
     });
@@ -215,7 +226,7 @@ describe('useFileHandling', () => {
       const anthropicConfig = getEndpointFileConfig({
         endpoint: 'anthropic',
         endpointType: undefined,
-        fileConfig: null,
+        fileConfig: mockFileConfig,
       });
       expect(validateCall.endpointFileConfig).toEqual(anthropicConfig);
     });
@@ -434,5 +445,37 @@ describe('useFileHandling', () => {
       expect(uploadedFile.name).toBe('photo.jpg');
       expect(uploadedFile.type).toBe('image/jpeg');
     });
+  });
+
+  it('routes image, PDF, and DOCX independently in one automatic selection', async () => {
+    const image = new File(['image'], 'photo.png', { type: 'image/png' });
+    const pdf = new File(['pdf'], 'report.pdf', { type: 'application/pdf' });
+    const docx = new File(['docx'], 'notes.docx', {
+      type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+
+    const useFileHandling = await loadHook();
+    const { result } = renderHook(() =>
+      useFileHandling({
+        autoRouteContext: {
+          provider: 'openAI',
+          useResponsesApi: true,
+          contextEnabled: true,
+        },
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleFiles([image, pdf, docx], AUTO_UPLOAD_RESOURCE);
+    });
+
+    const forms = mockMutate.mock.calls.map(([form]) => form as FormData);
+    expect(forms).toHaveLength(3);
+    expect(forms[0].get('tool_resource')).toBeNull();
+    expect(forms[0].get('file_fallback')).toBeNull();
+    expect(forms[1].get('tool_resource')).toBeNull();
+    expect(forms[1].get('file_fallback')).toBe('text');
+    expect(forms[2].get('tool_resource')).toBe(EToolResources.context);
+    expect(forms[2].get('file_fallback')).toBeNull();
   });
 });

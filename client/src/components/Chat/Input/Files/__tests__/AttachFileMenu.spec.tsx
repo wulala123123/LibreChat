@@ -4,6 +4,7 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { EModelEndpoint, EToolResources, Providers } from 'librechat-data-provider';
 import AttachFileMenu from '../AttachFileMenu';
+import { AUTO_UPLOAD_RESOURCE } from '~/utils';
 
 jest.mock('~/hooks', () => ({
   useAgentToolPermissions: jest.fn(),
@@ -21,6 +22,7 @@ jest.mock('~/hooks/Files/useSharePointFileHandling', () => ({
 
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: jest.fn(),
+  useGetFileConfig: jest.fn(),
 }));
 
 jest.mock('~/components/SharePoint', () => ({
@@ -90,6 +92,7 @@ const mockUseSharePointFileHandlingNoChatContext = jest.requireMock(
   '~/hooks/Files/useSharePointFileHandling',
 ).useSharePointFileHandlingNoChatContext;
 const mockUseGetStartupConfig = jest.requireMock('~/data-provider').useGetStartupConfig;
+const mockUseGetFileConfig = jest.requireMock('~/data-provider').useGetFileConfig;
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -100,6 +103,7 @@ function setupMocks(overrides: { provider?: string } = {}) {
     com_ui_upload_code_environment: 'Upload to Code Environment',
     com_ui_upload_file_search: 'Upload for File Search',
     com_ui_upload_image_input: 'Upload Image',
+    com_ui_upload_files: 'Upload files',
     com_ui_upload_ocr_text: 'Upload as Text',
     com_ui_upload_provider: 'Upload to Provider',
   };
@@ -120,6 +124,7 @@ function setupMocks(overrides: { provider?: string } = {}) {
   mockUseSharePointFileHandling.mockReturnValue(sharePointReturnValue);
   mockUseSharePointFileHandlingNoChatContext.mockReturnValue(sharePointReturnValue);
   mockUseGetStartupConfig.mockReturnValue({ data: { sharePointFilePickerEnabled: false } });
+  mockUseGetFileConfig.mockReturnValue({ data: null });
   mockUseAgentToolPermissions.mockReturnValue({
     fileSearchAllowedByAgent: false,
     codeAllowedByAgent: false,
@@ -151,59 +156,59 @@ function openMenu() {
 describe('AttachFileMenu', () => {
   beforeEach(jest.clearAllMocks);
 
-  describe('Upload to Provider vs Upload Image', () => {
-    it('shows "Upload to Provider" when endpointType is custom (resolved from agent provider)', () => {
+  describe('Unified local upload', () => {
+    it('shows the unified action when endpointType is custom', () => {
       setupMocks({ provider: 'Moonshot' });
       renderMenu({ endpointType: EModelEndpoint.custom });
       openMenu();
-      expect(screen.getByText('Upload to Provider')).toBeInTheDocument();
+      expect(screen.getByText('Upload files')).toBeInTheDocument();
       expect(screen.queryByText('Upload Image')).not.toBeInTheDocument();
     });
 
-    it('shows "Upload to Provider" when endpointType is openAI', () => {
+    it('shows the unified action when endpointType is openAI', () => {
       setupMocks({ provider: EModelEndpoint.openAI });
       renderMenu({ endpointType: EModelEndpoint.openAI });
       openMenu();
-      expect(screen.getByText('Upload to Provider')).toBeInTheDocument();
+      expect(screen.getByText('Upload files')).toBeInTheDocument();
     });
 
-    it('shows "Upload to Provider" when endpointType is anthropic', () => {
+    it('shows the unified action when endpointType is anthropic', () => {
       setupMocks({ provider: EModelEndpoint.anthropic });
       renderMenu({ endpointType: EModelEndpoint.anthropic });
       openMenu();
-      expect(screen.getByText('Upload to Provider')).toBeInTheDocument();
+      expect(screen.getByText('Upload files')).toBeInTheDocument();
     });
 
-    it('shows "Upload to Provider" when endpointType is google', () => {
+    it('shows the unified action when endpointType is google', () => {
       setupMocks({ provider: Providers.GOOGLE });
       renderMenu({ endpointType: EModelEndpoint.google });
       openMenu();
-      expect(screen.getByText('Upload to Provider')).toBeInTheDocument();
+      expect(screen.getByText('Upload files')).toBeInTheDocument();
     });
 
-    it('shows "Upload Image" when endpointType is agents (no provider resolution)', () => {
+    it('shows the unified action when endpointType is agents', () => {
       setupMocks();
       renderMenu({ endpointType: EModelEndpoint.agents });
       openMenu();
-      expect(screen.getByText('Upload Image')).toBeInTheDocument();
+      expect(screen.getByText('Upload files')).toBeInTheDocument();
       expect(screen.queryByText('Upload to Provider')).not.toBeInTheDocument();
     });
 
-    it('shows "Upload Image" when neither endpointType nor provider supports documents', () => {
+    it('shows the unified action for an unknown provider', () => {
       setupMocks({ provider: 'unknown-provider' });
       renderMenu({ endpointType: 'unknown-type' });
       openMenu();
-      expect(screen.getByText('Upload Image')).toBeInTheDocument();
+      expect(screen.getByText('Upload files')).toBeInTheDocument();
     });
 
-    it('shows "Upload to Provider" for azureOpenAI with useResponsesApi', () => {
+    it('shows the unified action for azureOpenAI with useResponsesApi', () => {
       setupMocks({ provider: EModelEndpoint.azureOpenAI });
       renderMenu({ endpointType: EModelEndpoint.azureOpenAI, useResponsesApi: true });
       openMenu();
-      expect(screen.getByText('Upload to Provider')).toBeInTheDocument();
+      expect(screen.getByText('Upload files')).toBeInTheDocument();
     });
 
-    it('shows "Upload to Provider" for azureOpenAI endpointType with useResponsesApi', () => {
+    it('shows the unified action for azureOpenAI endpointType with useResponsesApi', () => {
       setupMocks();
       renderMenu({
         endpoint: EModelEndpoint.agents,
@@ -211,36 +216,36 @@ describe('AttachFileMenu', () => {
         useResponsesApi: true,
       });
       openMenu();
-      expect(screen.getByText('Upload to Provider')).toBeInTheDocument();
+      expect(screen.getByText('Upload files')).toBeInTheDocument();
     });
 
-    it('shows "Upload Image" for azureOpenAI without useResponsesApi', () => {
+    it('shows the unified action for azureOpenAI without useResponsesApi', () => {
       setupMocks({ provider: EModelEndpoint.azureOpenAI });
       renderMenu({ endpointType: EModelEndpoint.azureOpenAI, useResponsesApi: false });
       openMenu();
-      expect(screen.getByText('Upload Image')).toBeInTheDocument();
+      expect(screen.getByText('Upload files')).toBeInTheDocument();
     });
   });
 
   describe('agent provider resolution scenario', () => {
-    it('shows "Upload to Provider" when agents endpoint has custom endpointType from provider', () => {
+    it('shows the unified action when agents endpoint has a custom provider', () => {
       setupMocks({ provider: 'Moonshot' });
       renderMenu({
         endpoint: EModelEndpoint.agents,
         endpointType: EModelEndpoint.custom,
       });
       openMenu();
-      expect(screen.getByText('Upload to Provider')).toBeInTheDocument();
+      expect(screen.getByText('Upload files')).toBeInTheDocument();
     });
 
-    it('shows "Upload Image" when agents endpoint has no resolved provider type', () => {
+    it('shows the unified action when agents endpoint has no resolved provider type', () => {
       setupMocks();
       renderMenu({
         endpoint: EModelEndpoint.agents,
         endpointType: EModelEndpoint.agents,
       });
       openMenu();
-      expect(screen.getByText('Upload Image')).toBeInTheDocument();
+      expect(screen.getByText('Upload files')).toBeInTheDocument();
     });
   });
 
@@ -265,7 +270,50 @@ describe('AttachFileMenu', () => {
   });
 
   describe('Agent Capabilities', () => {
-    it('shows OCR Text option when context is enabled', () => {
+    it('shows one local upload action and keeps explicit tool destinations', () => {
+      setupMocks({ provider: EModelEndpoint.openAI });
+      mockUseAgentCapabilities.mockReturnValue({
+        contextEnabled: true,
+        fileSearchEnabled: true,
+        codeEnabled: true,
+      });
+      mockUseAgentToolPermissions.mockReturnValue({
+        provider: EModelEndpoint.openAI,
+        fileSearchAllowedByAgent: true,
+        codeAllowedByAgent: true,
+      });
+
+      renderMenu({ endpointType: EModelEndpoint.openAI, useResponsesApi: true });
+      openMenu();
+
+      expect(screen.getByText('Upload files')).toBeInTheDocument();
+      expect(screen.queryByText('Upload to Provider')).not.toBeInTheDocument();
+      expect(screen.queryByText('Upload as Text')).not.toBeInTheDocument();
+      expect(screen.getByText('Upload for File Search')).toBeInTheDocument();
+      expect(screen.getByText('Upload to Code Environment')).toBeInTheDocument();
+    });
+
+    it('passes the internal auto marker when the unified input changes', () => {
+      const handleFileChange = jest.fn();
+      setupMocks({ provider: EModelEndpoint.openAI });
+      mockUseAgentCapabilities.mockReturnValue({
+        contextEnabled: true,
+        fileSearchEnabled: false,
+        codeEnabled: false,
+      });
+      mockUseFileHandlingNoChatContext.mockReturnValue({ handleFileChange });
+
+      renderMenu({ endpointType: EModelEndpoint.openAI, useResponsesApi: true });
+      openMenu();
+      fireEvent.click(screen.getByText('Upload files'));
+      fireEvent.change(screen.getByTestId('file-input'), {
+        target: { files: [new File(['x'], 'report.pdf', { type: 'application/pdf' })] },
+      });
+
+      expect(handleFileChange).toHaveBeenCalledWith(expect.any(Object), AUTO_UPLOAD_RESOURCE);
+    });
+
+    it('does not show a separate context option when context is enabled', () => {
       setupMocks();
       mockUseAgentCapabilities.mockReturnValue({
         contextEnabled: true,
@@ -274,7 +322,8 @@ describe('AttachFileMenu', () => {
       });
       renderMenu({ endpointType: EModelEndpoint.openAI });
       openMenu();
-      expect(screen.getByText('Upload as Text')).toBeInTheDocument();
+      expect(screen.getByText('Upload files')).toBeInTheDocument();
+      expect(screen.queryByText('Upload as Text')).not.toBeInTheDocument();
     });
 
     it('shows File Search option when enabled and allowed by agent', () => {
@@ -337,8 +386,8 @@ describe('AttachFileMenu', () => {
       });
       renderMenu({ endpointType: EModelEndpoint.openAI });
       openMenu();
-      expect(screen.getByText('Upload to Provider')).toBeInTheDocument();
-      expect(screen.getByText('Upload as Text')).toBeInTheDocument();
+      expect(screen.getByText('Upload files')).toBeInTheDocument();
+      expect(screen.queryByText('Upload as Text')).not.toBeInTheDocument();
       expect(screen.getByText('Upload for File Search')).toBeInTheDocument();
       expect(screen.getByText('Upload to Code Environment')).toBeInTheDocument();
     });
@@ -373,13 +422,13 @@ describe('AttachFileMenu', () => {
       try {
         renderMenu({ endpointType: EModelEndpoint.openAI });
         openMenu();
-        fireEvent.click(screen.getByText('Upload to Provider'));
+        fireEvent.click(screen.getByText('Upload files'));
         fireEvent.click(screen.getByText('Upload for File Search'));
       } finally {
         HTMLInputElement.prototype.click = originalClick;
       }
 
-      expect(handleFileChange).toHaveBeenNthCalledWith(1, expect.any(Object), undefined);
+      expect(handleFileChange).toHaveBeenNthCalledWith(1, expect.any(Object), AUTO_UPLOAD_RESOURCE);
       expect(handleFileChange).toHaveBeenNthCalledWith(
         2,
         expect.any(Object),
@@ -414,7 +463,7 @@ describe('AttachFileMenu', () => {
       const button = screen.getByRole('button', { name: /attach file options/i });
       expect(button).toBeInTheDocument();
       fireEvent.click(button);
-      expect(screen.getByText('Upload Image')).toBeInTheDocument();
+      expect(screen.getByText('Upload files')).toBeInTheDocument();
     });
 
     it('handles null endpoint and provider gracefully', () => {

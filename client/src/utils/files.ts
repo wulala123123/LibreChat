@@ -233,6 +233,7 @@ export const validateFiles = ({
   setError,
   endpointFileConfig,
   toolResource,
+  resolveToolResource,
   fileConfig,
 }: {
   fileList: File[];
@@ -240,6 +241,7 @@ export const validateFiles = ({
   setError: (error: string) => void;
   endpointFileConfig: EndpointFileConfig;
   toolResource?: string;
+  resolveToolResource?: (file: File) => string | undefined;
   fileConfig: FileConfig | null;
 }) => {
   const { fileLimit, fileSizeLimit, totalSizeLimit, supportedMimeTypes, disabled } =
@@ -279,8 +281,9 @@ export const validateFiles = ({
       fileList[i] = newFile;
     }
 
+    const resolvedToolResource = resolveToolResource?.(originalFile) ?? toolResource;
     let mimeTypesToCheck = supportedMimeTypes;
-    if (toolResource === EToolResources.context) {
+    if (resolvedToolResource === EToolResources.context) {
       mimeTypesToCheck = [
         ...(fileConfig?.text?.supportedMimeTypes || []),
         ...(fileConfig?.ocr?.supportedMimeTypes || []),
