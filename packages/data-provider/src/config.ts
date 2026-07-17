@@ -7,6 +7,7 @@ import {
   isAgentsEndpoint,
   eReasoningParameterFormatSchema,
   eReasoningResponseKeySchema,
+  eReasoningSummarySchema,
 } from './schemas';
 import { ComponentTypes, SettingTypes, OptionTypes } from './generate';
 import { specsConfigSchema, TSpecsConfig } from './models';
@@ -618,6 +619,13 @@ export const baseEndpointSchema = z.object({
 });
 
 export type TBaseEndpoint = z.infer<typeof baseEndpointSchema>;
+
+export const openAIEndpointSchema = baseEndpointSchema.extend({
+  defaultWebSearch: z.boolean().optional(),
+  defaultReasoningSummary: eReasoningSummarySchema.optional(),
+});
+
+export type TOpenAIEndpoint = z.infer<typeof openAIEndpointSchema>;
 
 export const bedrockGuardrailConfigSchema = z.object({
   guardrailIdentifier: z.string(),
@@ -1912,7 +1920,7 @@ export const configSchema = z.object({
     .object({
       allowedAddresses: allowedAddressesSchema,
       all: baseEndpointSchema.omit({ baseURL: true }).optional(),
-      [EModelEndpoint.openAI]: baseEndpointSchema.optional(),
+      [EModelEndpoint.openAI]: openAIEndpointSchema.optional(),
       [EModelEndpoint.google]: baseEndpointSchema.optional(),
       [EModelEndpoint.anthropic]: anthropicEndpointSchema.optional(),
       [EModelEndpoint.azureOpenAI]: azureEndpointSchema.optional(),

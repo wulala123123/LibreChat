@@ -1438,7 +1438,13 @@ export const openAIBaseSchema = tConversationSchema.pick({
 });
 
 export const openAISchema = openAIBaseSchema
-  .transform((obj: Partial<TConversation>) => removeNullishValues(obj, true))
+  .transform((obj: Partial<TConversation>) => {
+    const parsed = removeNullishValues(obj, true);
+    if (obj.reasoning_summary === ReasoningSummary.none) {
+      parsed.reasoning_summary = ReasoningSummary.none;
+    }
+    return parsed;
+  })
   .catch(() => ({}));
 
 export const openRouterSchema = openAIBaseSchema
