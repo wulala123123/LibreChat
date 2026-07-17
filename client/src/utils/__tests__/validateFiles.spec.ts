@@ -1,4 +1,4 @@
-import { megabyte, fileConfig as defaultFileConfig } from 'librechat-data-provider';
+import { megabyte, EToolResources, fileConfig as defaultFileConfig } from 'librechat-data-provider';
 import type { EndpointFileConfig, FileConfig } from 'librechat-data-provider';
 import type { ExtendedFile } from '~/common';
 import { validateFiles } from '../files';
@@ -96,6 +96,28 @@ describe('validateFiles', () => {
     const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
     expect(result).toBe(false);
     expect(setError).toHaveBeenCalledWith('Unsupported file type: application/x-unknown');
+  });
+
+  it('uses the resolved tool resource to validate each file in a mixed selection', () => {
+    const docx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const image = makeFile('photo.png', 'image/png', 1024);
+    const document = makeFile('notes.docx', docx, 1024);
+    const mixedFileConfig = {
+      endpoints: {},
+      ocr: { supportedMimeTypes: [new RegExp(`^${docx}$`)] },
+    } satisfies FileConfig;
+
+    const result = validateFiles({
+      files,
+      fileList: [image, document],
+      setError,
+      fileConfig: mixedFileConfig,
+      endpointFileConfig: makeEndpointConfig({ supportedMimeTypes: [/^image\//] }),
+      resolveToolResource: (file) => (file === document ? EToolResources.context : undefined),
+    });
+
+    expect(result).toBe(true);
+    expect(setError).not.toHaveBeenCalled();
   });
 
   it('normalizes Windows ZIP MIME type before validation', () => {
