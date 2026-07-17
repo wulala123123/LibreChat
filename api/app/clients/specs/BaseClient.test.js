@@ -1405,6 +1405,37 @@ describe('BaseClient', () => {
       expect(files).toEqual([pdf]);
     });
 
+    it.each([
+      [
+        'request override',
+        {
+          body: {
+            fileInputMode: 'text_fallback',
+            fileFallbackAttempted: true,
+            fileTokenLimit: 0,
+          },
+          config: {},
+        },
+      ],
+      [
+        'merged config',
+        {
+          body: { fileInputMode: 'text_fallback', fileFallbackAttempted: true },
+          config: { fileConfig: { fileTokenLimit: 0 } },
+        },
+      ],
+    ])('keeps native PDF when %s disables the fallback token budget', async (_label, req) => {
+      TestClient.options.req = req;
+      const message = {};
+
+      await TestClient.addFileContextToMessage(message, [pdf]);
+      const files = await TestClient.processAttachments(message, [pdf]);
+
+      expect(message.fileContext).toBeUndefined();
+      expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [pdf]);
+      expect(files).toEqual([pdf]);
+    });
+
     it('keeps native PDF when its dormant text is empty', async () => {
       TestClient.options.req.body = {
         fileInputMode: 'text_fallback',

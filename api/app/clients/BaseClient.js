@@ -1323,10 +1323,17 @@ class BaseClient {
   }
 
   isFileTextFallback() {
-    return (
-      this.options.req?.body?.fileInputMode === FileInputMode.TEXT_FALLBACK &&
-      this.options.req?.body?.fileFallbackAttempted === true
-    );
+    const body = this.options.req?.body;
+    if (
+      body?.fileInputMode !== FileInputMode.TEXT_FALLBACK ||
+      body.fileFallbackAttempted !== true
+    ) {
+      return false;
+    }
+
+    const fileTokenLimit =
+      body.fileTokenLimit ?? mergeFileConfig(this.options.req?.config?.fileConfig).fileTokenLimit;
+    return fileTokenLimit > 0;
   }
 
   /**
