@@ -36,7 +36,7 @@ describe('Keys Routes', () => {
   });
 
   describe('PUT /', () => {
-    it('should update a user key with the authenticated user ID', async () => {
+    it('should force a user key to be permanent for the authenticated user', async () => {
       updateUserKey.mockResolvedValue({});
 
       const response = await request(app)
@@ -48,7 +48,7 @@ describe('Keys Routes', () => {
         userId: 'test-user-123',
         name: 'openAI',
         value: 'sk-test-key-123',
-        expiresAt: '2026-12-31',
+        expiresAt: null,
       });
       expect(updateUserKey).toHaveBeenCalledTimes(1);
     });
@@ -67,7 +67,7 @@ describe('Keys Routes', () => {
         userId: 'test-user-123',
         name: 'openAI',
         value: 'sk-attacker-key',
-        expiresAt: undefined,
+        expiresAt: null,
       });
     });
 
@@ -88,7 +88,7 @@ describe('Keys Routes', () => {
         userId: 'test-user-123',
         name: 'openAI',
         value: 'sk-test-key',
-        expiresAt: '2026-12-31',
+        expiresAt: null,
       });
     });
 
@@ -104,7 +104,7 @@ describe('Keys Routes', () => {
         userId: 'test-user-123',
         name: 'anthropic',
         value: 'sk-ant-key',
-        expiresAt: undefined,
+        expiresAt: null,
       });
     });
 
