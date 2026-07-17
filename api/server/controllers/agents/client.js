@@ -2304,6 +2304,8 @@ class AgentClient extends BaseClient {
     /** @type {import('@librechat/agents').ClientOptions} */
     let clientOptions = {
       model: agent.model || agent.model_parameters.model,
+      web_search: false,
+      reasoning_summary: '',
     };
 
     let titleProviderConfig = getProviderConfig({ provider: endpoint, appConfig });

@@ -1,4 +1,5 @@
 const { Providers } = require('@librechat/agents');
+const { providerConfigMap } = require('@librechat/api');
 const { Constants, ContentTypes, EModelEndpoint } = require('librechat-data-provider');
 const AgentClient = require('./client');
 
@@ -249,6 +250,31 @@ describe('AgentClient - titleConvo', () => {
       // Check that generateTitle was called with correct clientOptions
       const generateTitleCall = mockRun.generateTitle.mock.calls[0][0];
       expect(generateTitleCall.clientOptions.model).toBe('gpt-3.5-turbo');
+    });
+
+    it('disables native search and reasoning summaries for title initialization', async () => {
+      const originalGetOptions = providerConfigMap[EModelEndpoint.openAI];
+      const getOptions = jest.fn(originalGetOptions);
+      providerConfigMap[EModelEndpoint.openAI] = getOptions;
+
+      try {
+        await client.titleConvo({
+          text: 'Test conversation text',
+          abortController: new AbortController(),
+        });
+
+        expect(getOptions).toHaveBeenCalledWith(
+          expect.objectContaining({
+            model_parameters: expect.objectContaining({
+              model: 'gpt-3.5-turbo',
+              web_search: false,
+              reasoning_summary: '',
+            }),
+          }),
+        );
+      } finally {
+        providerConfigMap[EModelEndpoint.openAI] = originalGetOptions;
+      }
     });
 
     it('preserves Anthropic custom headers on title requests despite omitTitleOptions', async () => {
