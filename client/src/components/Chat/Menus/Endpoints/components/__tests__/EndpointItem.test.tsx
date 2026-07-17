@@ -1,5 +1,6 @@
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
+import type { TModelSpec } from 'librechat-data-provider';
 import type { Endpoint, SelectedValues } from '~/common';
 import { EndpointItem } from '../EndpointItem';
 
@@ -8,20 +9,33 @@ const mockHandleOpenKeyDialog = jest.fn();
 const mockSetEndpointSearchValue = jest.fn();
 
 let mockSelectedValues: SelectedValues = { endpoint: '', model: '', modelSpec: '' };
+let mockModelSpecs: TModelSpec[] = [];
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
+  useFavorites: () => ({
+    isFavoriteModel: () => false,
+    toggleFavoriteModel: jest.fn(),
+    isFavoriteAgent: () => false,
+    toggleFavoriteAgent: jest.fn(),
+    isFavoriteSpec: () => false,
+    toggleFavoriteSpec: jest.fn(),
+  }),
+  useIsActiveItem: () => ({ ref: { current: null }, isActive: false }),
 }));
 
 jest.mock('~/components/Chat/Menus/Endpoints/ModelSelectorContext', () => ({
   useModelSelectorContext: () => ({
     agentsMap: undefined,
     assistantsMap: undefined,
-    modelSpecs: [],
+    modelSpecs: mockModelSpecs,
+    endpointsConfig: {},
     selectedValues: mockSelectedValues,
     endpointSearchValues: {},
     handleOpenKeyDialog: mockHandleOpenKeyDialog,
     handleSelectEndpoint: mockHandleSelectEndpoint,
+    handleSelectModel: jest.fn(),
+    handleSelectSpec: jest.fn(),
     setEndpointSearchValue: mockSetEndpointSearchValue,
     endpointRequiresUserKey: () => false,
   }),
@@ -35,9 +49,9 @@ jest.mock('~/components/Chat/Menus/Endpoints/CustomMenu', () => {
       React.createElement('div', null, label, children),
     CustomMenuItem: React.forwardRef(function MockMenuItem(
       { children, ...rest }: { children?: React.ReactNode },
-      ref: React.Ref<HTMLButtonElement>,
+      ref: React.Ref<HTMLDivElement>,
     ) {
-      return React.createElement('button', { ref, type: 'button', ...rest }, children);
+      return React.createElement('div', { ref, role: 'button', tabIndex: 0, ...rest }, children);
     }),
     CustomMenuSeparator: () => React.createElement('hr'),
   };
@@ -61,6 +75,7 @@ describe('EndpointItem', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockSelectedValues = { endpoint: '', model: '', modelSpec: '' };
+    mockModelSpecs = [];
   });
 
   it('does not render agents as a leaf endpoint when no selectable rows exist', () => {
@@ -76,5 +91,30 @@ describe('EndpointItem', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Custom' }));
 
     expect(mockHandleSelectEndpoint).toHaveBeenCalledWith(customEndpoint);
+  });
+
+  it('renders endpoint models before grouped model specs', () => {
+    const openAIEndpoint: Endpoint = {
+      value: 'openAI',
+      label: 'OpenAI',
+      hasModels: true,
+      models: [{ name: 'gpt-5.6-sol' }, { name: 'gpt-5.5' }],
+      icon: null,
+    };
+    mockModelSpecs = [
+      {
+        name: 'gpt-image-2',
+        label: 'GPT Image 2',
+        group: 'openAI',
+        preset: { endpoint: 'agents', agent_id: 'image-agent' },
+      },
+    ];
+
+    render(<EndpointItem endpoint={openAIEndpoint} endpointIndex={0} />);
+
+    const textModel = screen.getByText('gpt-5.5');
+    const imageModel = screen.getByText('GPT Image 2');
+    const position = textModel.compareDocumentPosition(imageModel);
+    expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

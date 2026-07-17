@@ -137,13 +137,13 @@ function EndpointMenuContent({
     <>
       {showMarketplace && <MarketplaceItem label={localize('com_agents_marketplace')} />}
       {showMarketplace && hasSelectableRows && <CustomMenuSeparator />}
-      {endpointSpecs.map((spec: TModelSpec) => (
-        <ModelSpecItem key={spec.name} spec={spec} isSelected={selectedSpec === spec.name} />
-      ))}
       {filteredModels
         ? renderEndpointModels(endpoint, endpoint.models || [], filteredModels, endpointIndex)
         : endpoint.models &&
           renderEndpointModels(endpoint, endpoint.models, undefined, endpointIndex)}
+      {endpointSpecs.map((spec: TModelSpec) => (
+        <ModelSpecItem key={spec.name} spec={spec} isSelected={selectedSpec === spec.name} />
+      ))}
     </>
   );
 }
