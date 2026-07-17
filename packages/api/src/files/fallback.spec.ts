@@ -117,6 +117,45 @@ describe('normalizeFileInputUnsupportedError', () => {
     expect(classify(error)).toBeNull();
   });
 
+  test.each([
+    ['ERR_NETWORK', 400],
+    ['ERR_CANCELED', 415],
+    ['ECONNREFUSED', 422],
+    ['ENOTFOUND', 400],
+    ['EAI_AGAIN', 415],
+    ['ERR_ABORTED', 422],
+  ])('rejects transport code %s despite nested file rejection', (code, status) => {
+    expect(classify({ status, code, error: { code: 'unsupported_file' } })).toBeNull();
+  });
+
+  it('does not treat an Axios bad-request wrapper as a transport failure', () => {
+    expect(
+      classify({ status: 400, code: 'ERR_BAD_REQUEST', error: { code: 'unsupported_file' } }),
+    ).not.toBeNull();
+  });
+
+  test.each([
+    [
+      'top-level network cause',
+      { status: 400, cause: 'Network failure', error: { code: 'unsupported_file' } },
+    ],
+    [
+      'nested abort cause',
+      { status: 415, error: { code: 'unsupported_file', cause: 'Request aborted' } },
+    ],
+    [
+      'response timeout cause',
+      {
+        response: {
+          status: 422,
+          data: { error: { code: 'unsupported_file', cause: 'Request timeout' } },
+        },
+      },
+    ],
+  ])('rejects a %s', (_description, error) => {
+    expect(classify(error)).toBeNull();
+  });
+
   it('requires both file and rejection semantics for message fallback', () => {
     expect(classify({ status: 400, message: 'Unknown parameter' })).toBeNull();
     expect(classify({ status: 400, message: 'PDF content received' })).toBeNull();

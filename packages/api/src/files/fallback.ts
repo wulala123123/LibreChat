@@ -31,7 +31,18 @@ const ELIGIBLE_CODES = new Set([
   'invalid_input_file',
   'file_input_unsupported',
 ]);
-const TRANSPORT_CODES = new Set(['econnreset', 'etimedout', 'econnaborted', 'abort_err']);
+const TRANSPORT_CODES = new Set([
+  'abort_err',
+  'eai_again',
+  'econnaborted',
+  'econnrefused',
+  'econnreset',
+  'enotfound',
+  'err_aborted',
+  'err_canceled',
+  'err_network',
+  'etimedout',
+]);
 const TRANSPORT_NAMES = new Set(['aborterror', 'networkerror', 'timeouterror']);
 const TRANSPORT_MESSAGE =
   /\b(?:network[ _-]+(?:error|failure)|request[ _-]+(?:abort(?:ed)?|timeout)|timed?[ _-]+out)\b/i;
@@ -62,20 +73,29 @@ const getErrorCandidates = (error: ErrorLike): ErrorLike[] => {
   ].filter((value): value is ErrorLike => value != null);
 };
 
+const hasTransportSignal = (candidate: ErrorLike): boolean => {
+  const code = typeof candidate.code === 'string' ? candidate.code.toLowerCase() : undefined;
+  const name = typeof candidate.name === 'string' ? candidate.name.toLowerCase() : undefined;
+  const stringError = typeof candidate.error === 'string' ? candidate.error : undefined;
+  const stringCause = typeof candidate.cause === 'string' ? candidate.cause : undefined;
+
+  return (
+    (code != null && TRANSPORT_CODES.has(code)) ||
+    (name != null && TRANSPORT_NAMES.has(name)) ||
+    (typeof candidate.message === 'string' && TRANSPORT_MESSAGE.test(candidate.message)) ||
+    (stringError != null && TRANSPORT_MESSAGE.test(stringError)) ||
+    (stringCause != null && TRANSPORT_MESSAGE.test(stringCause))
+  );
+};
+
 const hasExplicitFileRejection = (error: ErrorLike, candidates: ErrorLike[]): boolean => {
   const messages: string[] = [];
   let structuredMatch = false;
 
   for (const candidate of candidates) {
     const code = typeof candidate.code === 'string' ? candidate.code.toLowerCase() : undefined;
-    const name = typeof candidate.name === 'string' ? candidate.name.toLowerCase() : undefined;
     const stringError = typeof candidate.error === 'string' ? candidate.error : undefined;
-    if (
-      (code != null && TRANSPORT_CODES.has(code)) ||
-      (name != null && TRANSPORT_NAMES.has(name)) ||
-      (typeof candidate.message === 'string' && TRANSPORT_MESSAGE.test(candidate.message)) ||
-      (stringError != null && TRANSPORT_MESSAGE.test(stringError))
-    ) {
+    if (hasTransportSignal(candidate)) {
       return false;
     }
     if (code != null && ELIGIBLE_CODES.has(code)) {
