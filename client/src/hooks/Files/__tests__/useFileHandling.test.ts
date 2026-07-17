@@ -6,6 +6,7 @@ import {
   mergeFileConfig,
   getEndpointFileConfig,
 } from 'librechat-data-provider';
+import type { EndpointFileConfig } from 'librechat-data-provider';
 import { AUTO_UPLOAD_RESOURCE } from '~/utils/files';
 
 const mockFileConfig = mergeFileConfig(undefined);
@@ -477,6 +478,45 @@ describe('useFileHandling', () => {
     expect(forms[1].get('file_fallback')).toBe('text');
     expect(forms[2].get('tool_resource')).toBe(EToolResources.context);
     expect(forms[2].get('file_fallback')).toBeNull();
+  });
+
+  it('uses resolved provider config for automatic uploads without changing multipart routing', async () => {
+    mockConversation = {
+      conversationId: 'convo-1',
+      endpoint: EModelEndpoint.agents,
+      endpointType: EModelEndpoint.agents,
+    };
+    const endpointFileConfig: EndpointFileConfig = {
+      supportedMimeTypes: [/^.+$/],
+    };
+    const customFile = new File(['custom'], 'custom.bin', {
+      type: 'application/x-custom',
+    });
+
+    const useFileHandling = await loadHook();
+    const { result } = renderHook(() =>
+      useFileHandling({
+        autoRouteContext: {
+          provider: 'Moonshot',
+          endpointType: EModelEndpoint.custom,
+          endpointSupportedMimeTypes: endpointFileConfig.supportedMimeTypes,
+          useResponsesApi: false,
+          contextEnabled: false,
+        },
+        endpointFileConfigOverride: endpointFileConfig,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleFiles([customFile], AUTO_UPLOAD_RESOURCE);
+    });
+
+    expect(mockValidateFiles).toHaveBeenCalledWith(expect.objectContaining({ endpointFileConfig }));
+    expect(mockMutate).toHaveBeenCalledTimes(1);
+    const formData: FormData = mockMutate.mock.calls[0][0];
+    expect(formData.get('endpoint')).toBe(EModelEndpoint.agents);
+    expect(formData.get('endpointType')).toBe(EModelEndpoint.agents);
+    expect(formData.get('tool_resource')).toBeNull();
   });
 
   it('rejects an unsupported automatic selection with a localized validation error', async () => {

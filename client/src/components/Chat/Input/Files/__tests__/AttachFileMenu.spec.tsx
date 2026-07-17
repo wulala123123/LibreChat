@@ -3,6 +3,7 @@ import { RecoilRoot } from 'recoil';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { EModelEndpoint, EToolResources, Providers } from 'librechat-data-provider';
+import type { EndpointFileConfig } from 'librechat-data-provider';
 import AttachFileMenu from '../AttachFileMenu';
 import { AUTO_UPLOAD_RESOURCE } from '~/utils';
 
@@ -153,6 +154,23 @@ function openMenu() {
   fireEvent.click(screen.getByRole('button', { name: /attach file options/i }));
 }
 
+function captureTransientAccept(action: () => void): string | undefined {
+  const originalClick = HTMLInputElement.prototype.click;
+  let accept: string | undefined;
+
+  HTMLInputElement.prototype.click = function click() {
+    accept = this.accept;
+  };
+
+  try {
+    action();
+  } finally {
+    HTMLInputElement.prototype.click = originalClick;
+  }
+
+  return accept;
+}
+
 describe('AttachFileMenu', () => {
   beforeEach(jest.clearAllMocks);
 
@@ -225,6 +243,35 @@ describe('AttachFileMenu', () => {
       openMenu();
       expect(screen.getByText('Upload files')).toBeInTheDocument();
     });
+
+    it('uses the provider default picker filter when endpoint file config is missing', () => {
+      setupMocks({ provider: EModelEndpoint.openAI });
+      renderMenu({ endpointType: EModelEndpoint.openAI });
+      openMenu();
+
+      const accept = captureTransientAccept(() =>
+        fireEvent.click(screen.getByText('Upload files')),
+      );
+
+      expect(accept).toBe('image/*,.heif,.heic,.pdf,application/pdf');
+    });
+
+    it('leaves the picker unrestricted for an unsafe configured MIME allowlist', () => {
+      setupMocks({ provider: EModelEndpoint.openAI });
+      renderMenu({
+        endpointType: EModelEndpoint.openAI,
+        endpointFileConfig: {
+          supportedMimeTypes: [/^application\/x-librechat-unknown$/],
+        },
+      });
+      openMenu();
+
+      const accept = captureTransientAccept(() =>
+        fireEvent.click(screen.getByText('Upload files')),
+      );
+
+      expect(accept).toBe('');
+    });
   });
 
   describe('agent provider resolution scenario', () => {
@@ -246,6 +293,36 @@ describe('AttachFileMenu', () => {
       });
       openMenu();
       expect(screen.getByText('Upload files')).toBeInTheDocument();
+    });
+
+    it('passes resolved provider metadata to file handling without overriding upload routing', () => {
+      setupMocks({ provider: 'Moonshot' });
+      const endpointFileConfig: EndpointFileConfig = {
+        supportedMimeTypes: [/^.+$/],
+      };
+
+      renderMenu({
+        endpoint: EModelEndpoint.agents,
+        endpointType: EModelEndpoint.custom,
+        endpointFileConfig,
+      });
+
+      expect(mockUseFileHandlingNoChatContext).toHaveBeenCalledWith(
+        {
+          autoRouteContext: {
+            provider: 'Moonshot',
+            endpointType: EModelEndpoint.custom,
+            endpointSupportedMimeTypes: endpointFileConfig.supportedMimeTypes,
+            useResponsesApi: undefined,
+            contextEnabled: false,
+          },
+          endpointFileConfigOverride: endpointFileConfig,
+        },
+        expect.objectContaining({ conversation: null }),
+      );
+      expect(mockUseFileHandlingNoChatContext.mock.calls[0][0]).not.toHaveProperty(
+        'endpointOverride',
+      );
     });
   });
 

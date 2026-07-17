@@ -13,8 +13,13 @@ import {
   getEndpointFileConfig,
   defaultAssistantsVersion,
 } from 'librechat-data-provider';
-import type { EModelEndpoint, TEndpointsConfig, TError } from 'librechat-data-provider';
-import type { TConversation } from 'librechat-data-provider';
+import type {
+  TError,
+  TConversation,
+  EModelEndpoint,
+  TEndpointsConfig,
+  EndpointFileConfig,
+} from 'librechat-data-provider';
 import type { ExtendedFile, FileSetter } from '~/common';
 import type { UploadOptionContext } from '~/utils';
 import {
@@ -36,7 +41,7 @@ import useUpdateFiles from './useUpdateFiles';
 
 type AutoRouteContext = Pick<
   UploadOptionContext,
-  'provider' | 'useResponsesApi' | 'contextEnabled'
+  'provider' | 'endpointType' | 'useResponsesApi' | 'contextEnabled' | 'endpointSupportedMimeTypes'
 >;
 
 type UseFileHandling = {
@@ -47,6 +52,7 @@ type UseFileHandling = {
   endpointOverride?: EModelEndpoint | string;
   /** Overrides `endpointType` independently from `endpointOverride` */
   endpointTypeOverride?: EModelEndpoint | string;
+  endpointFileConfigOverride?: EndpointFileConfig;
   autoRouteContext?: AutoRouteContext;
 };
 
@@ -95,7 +101,9 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   const { data: fileConfig = null } = useGetFileConfig({
     select: (data) => mergeFileConfig(data),
   });
-  const endpointFileConfig = getEndpointFileConfig({ endpoint, fileConfig, endpointType });
+  const endpointFileConfig =
+    params?.endpointFileConfigOverride ??
+    getEndpointFileConfig({ endpoint, fileConfig, endpointType });
 
   const resolveAutoRoute = (file: File) =>
     getAutoUploadRoute(file, {
@@ -103,9 +111,11 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       useResponsesApi: params?.autoRouteContext?.useResponsesApi,
       contextEnabled: params?.autoRouteContext?.contextEnabled ?? false,
       endpoint,
-      endpointType,
+      endpointType: params?.autoRouteContext?.endpointType ?? endpointType,
       fileConfig,
-      endpointSupportedMimeTypes: endpointFileConfig.supportedMimeTypes,
+      endpointSupportedMimeTypes:
+        params?.autoRouteContext?.endpointSupportedMimeTypes ??
+        endpointFileConfig.supportedMimeTypes,
       fileSearchEnabled: false,
       codeEnabled: false,
       fileSearchAllowedByAgent: false,

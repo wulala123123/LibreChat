@@ -2,6 +2,13 @@ import React, { useRef, useState, useMemo, useCallback } from 'react';
 import { useRecoilState } from 'recoil';
 import * as Ariakit from '@ariakit/react';
 import {
+  FileUpload,
+  TooltipAnchor,
+  DropdownPopup,
+  AttachmentIcon,
+  SharePointIcon,
+} from '@librechat/client';
+import {
   FileSearch,
   ImageUpIcon,
   FileUpIcon,
@@ -10,17 +17,11 @@ import {
   TerminalSquareIcon,
 } from 'lucide-react';
 import {
-  FileUpload,
-  TooltipAnchor,
-  DropdownPopup,
-  AttachmentIcon,
-  SharePointIcon,
-} from '@librechat/client';
-import {
   Providers,
   EToolResources,
   EModelEndpoint,
   mergeFileConfig,
+  supportedMimeTypes,
   getConfiguredMimeAccept,
   bedrockDocumentMimeTypes,
   defaultAgentCapabilities,
@@ -42,11 +43,11 @@ import {
 } from '~/hooks';
 import { useSharePointFileHandlingNoChatContext } from '~/hooks/Files/useSharePointFileHandling';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
-import { SharePointPickerDialog } from '~/components/SharePoint';
 import { useGetFileConfig, useGetStartupConfig } from '~/data-provider';
+import { SharePointPickerDialog } from '~/components/SharePoint';
+import { cn, AUTO_UPLOAD_RESOURCE } from '~/utils';
 import { ephemeralAgentByConvoId } from '~/store';
 import { MenuItemProps } from '~/common';
-import { cn, AUTO_UPLOAD_RESOURCE } from '~/utils';
 
 type FileUploadType =
   | 'image'
@@ -177,11 +178,20 @@ const AttachFileMenu = ({
   };
 
   const getProviderAccept = useCallback(
-    (fileType: FileUploadType): string =>
-      getConfiguredMimeAccept(
-        endpointFileConfig?.supportedMimeTypes,
+    (fileType: FileUploadType): string => {
+      const configuredMimeTypes = endpointFileConfig?.supportedMimeTypes;
+      const configuredAccept = getConfiguredMimeAccept(
+        configuredMimeTypes,
         fileTypeCapabilities[fileType],
-      ) ?? defaultAccept[fileType],
+      );
+      if (configuredAccept !== undefined) {
+        return configuredAccept;
+      }
+      if (configuredMimeTypes == null || configuredMimeTypes === supportedMimeTypes) {
+        return defaultAccept[fileType];
+      }
+      return '';
+    },
     [endpointFileConfig?.supportedMimeTypes],
   );
 
@@ -203,9 +213,12 @@ const AttachFileMenu = ({
     {
       autoRouteContext: {
         provider: provider || endpoint,
+        endpointType,
+        endpointSupportedMimeTypes: endpointFileConfig?.supportedMimeTypes,
         useResponsesApi,
         contextEnabled: capabilities.contextEnabled,
       },
+      endpointFileConfigOverride: endpointFileConfig,
     },
     { files, setFiles, setFilesLoading, conversation },
   );
