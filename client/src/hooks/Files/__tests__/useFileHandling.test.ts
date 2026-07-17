@@ -543,4 +543,31 @@ describe('useFileHandling', () => {
     expect(mockValidateFiles).not.toHaveBeenCalled();
     await waitFor(() => expect(mockLocalize).toHaveBeenCalledWith('com_error_files_validation'));
   });
+
+  it('rejects an automatic selection before side effects when a later file is unsupported', async () => {
+    const supported = new File(['pdf'], 'report.pdf', { type: 'application/pdf' });
+    const unsupported = new File(['archive'], 'archive.bin', {
+      type: 'application/octet-stream',
+    });
+
+    const useFileHandling = await loadHook();
+    const { result } = renderHook(() =>
+      useFileHandling({
+        autoRouteContext: {
+          provider: 'openAI',
+          useResponsesApi: true,
+          contextEnabled: false,
+        },
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleFiles([supported, unsupported], AUTO_UPLOAD_RESOURCE);
+    });
+
+    expect(mockValidateFiles).not.toHaveBeenCalled();
+    expect(global.URL.createObjectURL).not.toHaveBeenCalled();
+    expect(mockMutate).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockLocalize).toHaveBeenCalledWith('com_error_files_validation'));
+  });
 });

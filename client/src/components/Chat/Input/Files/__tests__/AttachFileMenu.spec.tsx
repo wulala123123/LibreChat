@@ -60,9 +60,24 @@ jest.mock('@librechat/client', () => {
             { 'data-testid': 'dropdown-menu' },
             props.items.map((item, idx) =>
               R.createElement(
-                'button',
-                { key: idx, onClick: item.onClick, 'data-testid': `menu-item-${idx}` },
-                item.label,
+                R.Fragment,
+                { key: idx },
+                R.createElement(
+                  'button',
+                  { onClick: item.onClick, 'data-testid': `menu-item-${idx}` },
+                  item.label,
+                ),
+                item.subItems?.map((subItem, subIdx) =>
+                  R.createElement(
+                    'button',
+                    {
+                      key: subIdx,
+                      onClick: subItem.onClick,
+                      'data-testid': `menu-item-${idx}-${subIdx}`,
+                    },
+                    subItem.label,
+                  ),
+                ),
               ),
             ),
           ),
@@ -523,6 +538,26 @@ describe('AttachFileMenu', () => {
       renderMenu({ endpointType: EModelEndpoint.openAI });
       openMenu();
       expect(screen.getByText('Upload from SharePoint')).toBeInTheDocument();
+    });
+
+    it('keeps provider and context choices under SharePoint while local upload stays unified', () => {
+      setupMocks({ provider: EModelEndpoint.openAI });
+      mockUseAgentCapabilities.mockReturnValue({
+        contextEnabled: true,
+        fileSearchEnabled: false,
+        codeEnabled: false,
+      });
+      mockUseGetStartupConfig.mockReturnValue({
+        data: { sharePointFilePickerEnabled: true },
+      });
+
+      renderMenu({ endpointType: EModelEndpoint.openAI });
+      openMenu();
+
+      expect(screen.getByTestId('menu-item-0')).toHaveTextContent('Upload files');
+      expect(screen.getByTestId('menu-item-1')).toHaveTextContent('Upload from SharePoint');
+      expect(screen.getByTestId('menu-item-1-0')).toHaveTextContent('Upload to Provider');
+      expect(screen.getByTestId('menu-item-1-1')).toHaveTextContent('Upload as Text');
     });
 
     it('does NOT show SharePoint option when disabled', () => {
