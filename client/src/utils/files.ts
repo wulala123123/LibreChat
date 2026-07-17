@@ -19,6 +19,7 @@ import {
   isPermissiveMimeConfig,
   codeInterpreterMimeTypes,
   isDocumentSupportedProvider,
+  supportedMimeTypes as defaultSupportedMimeTypes,
   fileConfig as defaultFileConfig,
 } from 'librechat-data-provider';
 import type { TFile, EndpointFileConfig, FileConfig } from 'librechat-data-provider';
@@ -351,6 +352,16 @@ const isProviderAttachType = (type: string, ctx: UploadOptionContext): boolean =
     (currentProvider === EModelEndpoint.azureOpenAI ||
       ctx.endpointType === EModelEndpoint.azureOpenAI) &&
     ctx.useResponsesApi === true;
+  const endpointMimeTypes = ctx.endpointSupportedMimeTypes;
+  const isCustomPermissiveMimeConfig =
+    ctx.endpointType === EModelEndpoint.custom &&
+    endpointMimeTypes != null &&
+    isPermissiveMimeConfig(endpointMimeTypes);
+  const endpointAllowsType =
+    endpointMimeTypes == null ||
+    endpointMimeTypes.length === 0 ||
+    endpointMimeTypes === defaultSupportedMimeTypes ||
+    checkType(type, endpointMimeTypes);
 
   if (
     isDocumentSupportedProvider(ctx.endpointType) ||
@@ -359,27 +370,24 @@ const isProviderAttachType = (type: string, ctx: UploadOptionContext): boolean =
   ) {
     /** Custom endpoints that the admin opened up (permissive config) honor that allowlist,
      * matching the file picker; an inherited default config is not treated as opened up. */
-    if (
-      ctx.endpointType === EModelEndpoint.custom &&
-      ctx.endpointSupportedMimeTypes != null &&
-      isPermissiveMimeConfig(ctx.endpointSupportedMimeTypes)
-    ) {
-      return checkType(type, ctx.endpointSupportedMimeTypes);
+    if (isCustomPermissiveMimeConfig) {
+      return endpointAllowsType;
     }
     if (currentProvider === EModelEndpoint.google || currentProvider === Providers.OPENROUTER) {
       return (
-        type.startsWith('image/') ||
-        type.startsWith('video/') ||
-        type.startsWith('audio/') ||
-        type === 'application/pdf'
+        endpointAllowsType &&
+        (type.startsWith('image/') ||
+          type.startsWith('video/') ||
+          type.startsWith('audio/') ||
+          type === 'application/pdf')
       );
     }
     if (currentProvider === Providers.BEDROCK || ctx.endpointType === EModelEndpoint.bedrock) {
-      return type.startsWith('image/') || isBedrockDocumentType(type);
+      return endpointAllowsType && (type.startsWith('image/') || isBedrockDocumentType(type));
     }
-    return type.startsWith('image/') || type === 'application/pdf';
+    return endpointAllowsType && (type.startsWith('image/') || type === 'application/pdf');
   }
-  return type.startsWith('image/');
+  return endpointAllowsType && type.startsWith('image/');
 };
 
 const isContextType = (type: string, fileConfig: FileConfig | null): boolean =>

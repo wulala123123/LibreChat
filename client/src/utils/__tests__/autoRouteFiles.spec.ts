@@ -1,3 +1,4 @@
+import { supportedMimeTypes } from 'librechat-data-provider';
 import type { FileConfig } from 'librechat-data-provider';
 import type { AutoUploadRoute, UploadOptionContext } from '../files';
 import { AUTO_UPLOAD_RESOURCE, getAutoUploadRoute } from '../files';
@@ -80,6 +81,42 @@ describe('getAutoUploadRoute', () => {
         context({ contextEnabled: false }),
       ),
     ).toEqual({ kind: 'provider', preparePdfFallback: false });
+  });
+
+  it('keeps an endpoint-allowed image on the provider route', () => {
+    expect(
+      getAutoUploadRoute(
+        upload('photo.png', 'image/png'),
+        context({ endpointSupportedMimeTypes: [/^image\/png$/] }),
+      ),
+    ).toEqual({ kind: 'provider', preparePdfFallback: false });
+  });
+
+  it('keeps an endpoint-allowed PDF on the provider route', () => {
+    expect(
+      getAutoUploadRoute(
+        upload('report.pdf', 'application/pdf'),
+        context({ endpointSupportedMimeTypes: [/^application\/pdf$/] }),
+      ),
+    ).toEqual({ kind: 'provider', preparePdfFallback: true });
+  });
+
+  it('does not let the built-in endpoint MIME list change provider capabilities', () => {
+    expect(
+      getAutoUploadRoute(
+        upload('report.pdf', 'application/pdf'),
+        context({ endpointSupportedMimeTypes: supportedMimeTypes }),
+      ),
+    ).toEqual({ kind: 'provider', preparePdfFallback: true });
+    expect(
+      getAutoUploadRoute(
+        upload('notes.docx', DOCX),
+        context({
+          contextEnabled: false,
+          endpointSupportedMimeTypes: supportedMimeTypes,
+        }),
+      ),
+    ).toEqual({ kind: 'unsupported', preparePdfFallback: false });
   });
 
   it('prefers extracted text for ordinary documents even on a permissive custom endpoint', () => {

@@ -206,12 +206,15 @@ const AttachFileMenu = ({
     ...(fileConfig?.ocr?.supportedMimeTypes ?? []),
     ...(fileConfig?.stt?.supportedMimeTypes ?? []),
   ];
-  const contextAccept = capabilities.contextEnabled
-    ? getConfiguredMimeAccept(contextTypes, { categories: ['image', 'document', 'audio'] })
-    : undefined;
-  const autoAccept = capabilities.contextEnabled
-    ? mergeAcceptTokens(providerAccept, contextAccept ?? '')
-    : providerAccept;
+  const hasContextMimeTypes = contextTypes.length > 0;
+  const contextAccept =
+    capabilities.contextEnabled && hasContextMimeTypes
+      ? getConfiguredMimeAccept(contextTypes, { categories: ['image', 'document', 'audio'] })
+      : undefined;
+  const autoAccept =
+    capabilities.contextEnabled && hasContextMimeTypes
+      ? mergeAcceptTokens(providerAccept, contextAccept ?? '')
+      : providerAccept;
 
   const { handleFileChange } = useFileHandlingNoChatContext(
     {

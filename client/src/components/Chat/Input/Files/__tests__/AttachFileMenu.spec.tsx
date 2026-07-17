@@ -327,6 +327,58 @@ describe('AttachFileMenu', () => {
       expect(acceptTokens).not.toContain(docx);
     });
 
+    it('keeps a finite provider filter when enabled context has no MIME capabilities', () => {
+      setupMocks({ provider: EModelEndpoint.openAI });
+      mockUseAgentCapabilities.mockReturnValue({
+        contextEnabled: true,
+        fileSearchEnabled: false,
+        codeEnabled: false,
+      });
+      mockUseGetFileConfig.mockReturnValue({ data: { endpoints: {} } });
+      renderMenu({
+        endpointType: EModelEndpoint.openAI,
+        endpointFileConfig: {
+          supportedMimeTypes: [/^image\/png$/, /^application\/pdf$/],
+        },
+      });
+      openMenu();
+
+      const accept = captureTransientAccept(() =>
+        fireEvent.click(screen.getByText('Upload files')),
+      );
+      const acceptTokens = accept?.split(',') ?? [];
+
+      expect(acceptTokens).toEqual(expect.arrayContaining(['image/*', '.pdf', 'application/pdf']));
+    });
+
+    it('leaves the picker unrestricted for an unsafe nonempty context MIME allowlist', () => {
+      setupMocks({ provider: EModelEndpoint.openAI });
+      mockUseAgentCapabilities.mockReturnValue({
+        contextEnabled: true,
+        fileSearchEnabled: false,
+        codeEnabled: false,
+      });
+      mockUseGetFileConfig.mockReturnValue({
+        data: {
+          endpoints: {},
+          ocr: { supportedMimeTypes: [/^application\/x-librechat-unknown$/] },
+        },
+      });
+      renderMenu({
+        endpointType: EModelEndpoint.openAI,
+        endpointFileConfig: {
+          supportedMimeTypes: [/^image\/png$/, /^application\/pdf$/],
+        },
+      });
+      openMenu();
+
+      const accept = captureTransientAccept(() =>
+        fireEvent.click(screen.getByText('Upload files')),
+      );
+
+      expect(accept).toBe('');
+    });
+
     it('leaves the picker unrestricted for an unsafe configured MIME allowlist', () => {
       setupMocks({ provider: EModelEndpoint.openAI });
       renderMenu({

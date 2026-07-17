@@ -1,7 +1,12 @@
-import { megabyte, EToolResources, fileConfig as defaultFileConfig } from 'librechat-data-provider';
+import {
+  megabyte,
+  EToolResources,
+  EModelEndpoint,
+  fileConfig as defaultFileConfig,
+} from 'librechat-data-provider';
 import type { EndpointFileConfig, FileConfig } from 'librechat-data-provider';
 import type { ExtendedFile } from '~/common';
-import { validateFiles } from '../files';
+import { validateFiles, getAutoUploadRoute } from '../files';
 
 const supportedMimeTypes = defaultFileConfig.endpoints.default.supportedMimeTypes;
 
@@ -116,6 +121,45 @@ describe('validateFiles', () => {
       resolveToolResource: (file) => (file === document ? EToolResources.context : undefined),
     });
 
+    expect(result).toBe(true);
+    expect(setError).not.toHaveBeenCalled();
+  });
+
+  it('routes a provider-blocked PDF through context before validating it', () => {
+    const pdf = makeFile('report.pdf', 'application/pdf', 1024);
+    const endpointSupportedMimeTypes = [/^image\/png$/];
+    const pdfContextConfig = {
+      endpoints: {},
+      ocr: { supportedMimeTypes: [/^application\/pdf$/] },
+    } satisfies FileConfig;
+    const routeContext = {
+      provider: EModelEndpoint.openAI,
+      endpoint: EModelEndpoint.openAI,
+      endpointType: EModelEndpoint.openAI,
+      useResponsesApi: true,
+      fileSearchEnabled: false,
+      codeEnabled: false,
+      contextEnabled: true,
+      fileSearchAllowedByAgent: false,
+      codeAllowedByAgent: false,
+      fileConfig: pdfContextConfig,
+      endpointSupportedMimeTypes,
+    };
+
+    const route = getAutoUploadRoute(pdf, routeContext);
+    const result = validateFiles({
+      files,
+      fileList: [pdf],
+      setError,
+      fileConfig: pdfContextConfig,
+      endpointFileConfig: makeEndpointConfig({ supportedMimeTypes: endpointSupportedMimeTypes }),
+      resolveToolResource: (file) =>
+        getAutoUploadRoute(file, routeContext).kind === 'context'
+          ? EToolResources.context
+          : undefined,
+    });
+
+    expect(route).toEqual({ kind: 'context', preparePdfFallback: false });
     expect(result).toBe(true);
     expect(setError).not.toHaveBeenCalled();
   });
