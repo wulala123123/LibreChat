@@ -1368,11 +1368,12 @@ describe('BaseClient', () => {
       const message = {};
 
       await TestClient.addFileContextToMessage(message, [pdf, image]);
-      await TestClient.processAttachments(message, [pdf, image]);
+      const files = await TestClient.processAttachments(message, [pdf, image]);
 
       expect(message.fileContext).toContain('Fallback PDF text');
       expect(TestClient.addDocuments).not.toHaveBeenCalled();
       expect(TestClient.addImageURLs).toHaveBeenCalledWith(message, [image]);
+      expect(files).toEqual([pdf, image]);
     });
 
     it.each([
@@ -1389,6 +1390,21 @@ describe('BaseClient', () => {
       expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [pdf]);
     });
 
+    it.each([
+      ['missing', { fileFallbackAttempted: true }],
+      ['invalid', { fileInputMode: 'native', fileFallbackAttempted: true }],
+    ])('keeps native PDF when fallback mode is %s', async (_label, body) => {
+      TestClient.options.req.body = { ...body, fileTokenLimit: 1000 };
+      const message = {};
+
+      await TestClient.addFileContextToMessage(message, [pdf]);
+      const files = await TestClient.processAttachments(message, [pdf]);
+
+      expect(message.fileContext).toBeUndefined();
+      expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [pdf]);
+      expect(files).toEqual([pdf]);
+    });
+
     it('keeps native PDF when its dormant text is empty', async () => {
       TestClient.options.req.body = {
         fileInputMode: 'text_fallback',
@@ -1399,10 +1415,11 @@ describe('BaseClient', () => {
       const message = {};
 
       await TestClient.addFileContextToMessage(message, [emptyPdf]);
-      await TestClient.processAttachments(message, [emptyPdf]);
+      const files = await TestClient.processAttachments(message, [emptyPdf]);
 
       expect(message.fileContext).toBeUndefined();
       expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [emptyPdf]);
+      expect(files).toEqual([emptyPdf]);
     });
 
     it('keeps text-source PDFs on the existing text context path', async () => {
@@ -1419,6 +1436,55 @@ describe('BaseClient', () => {
 
       expect(message.fileContext).toContain('Fallback PDF text');
       expect(TestClient.addDocuments).not.toHaveBeenCalled();
+    });
+
+    it('preserves non-PDF attachment branches in fallback mode', async () => {
+      TestClient.options.endpoint = 'bedrock';
+      TestClient.options.req.body = {
+        fileInputMode: 'text_fallback',
+        fileFallbackAttempted: true,
+        fileTokenLimit: 1000,
+      };
+      const audio = { file_id: 'audio-1', type: 'audio/mpeg', source: 'local' };
+      const video = { file_id: 'video-1', type: 'video/mp4', source: 'local' };
+      const document = { file_id: 'document-1', type: 'text/csv', source: 'local' };
+      const embedded = {
+        file_id: 'embedded-1',
+        type: 'application/octet-stream',
+        source: 'local',
+        embedded: true,
+      };
+      const codeEnv = {
+        file_id: 'code-env-1',
+        type: 'application/octet-stream',
+        source: 'local',
+        metadata: {
+          codeEnvRef: {
+            kind: 'user',
+            id: 'user-1',
+            storage_session_id: 'storage-session-1',
+            file_id: 'provider-file-1',
+          },
+        },
+      };
+      const legacyCodeEnv = {
+        file_id: 'legacy-code-env-1',
+        type: 'application/octet-stream',
+        source: 'local',
+        metadata: { fileIdentifier: 'legacy-provider-file-1' },
+      };
+      const attachments = [pdf, audio, video, document, embedded, codeEnv, legacyCodeEnv];
+      const message = {};
+      TestClient.addDocuments.mockResolvedValue([document]);
+      TestClient.addVideos = jest.fn().mockResolvedValue([video]);
+      TestClient.addAudios = jest.fn().mockResolvedValue([audio]);
+
+      const files = await TestClient.processAttachments(message, attachments);
+
+      expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [document]);
+      expect(TestClient.addVideos).toHaveBeenCalledWith(message, [video]);
+      expect(TestClient.addAudios).toHaveBeenCalledWith(message, [audio]);
+      expect(files).toEqual(attachments);
     });
   });
 

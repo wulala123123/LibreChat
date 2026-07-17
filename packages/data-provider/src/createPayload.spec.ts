@@ -3,7 +3,7 @@ import createPayload from './createPayload';
 import { EModelEndpoint } from './schemas';
 import { FileInputMode } from './config';
 
-it('copies PDF fallback flags into the request payload', () => {
+it.each([true, false])('copies PDF fallback flags into the request payload (%s)', (attempted) => {
   const submission = {
     userMessage: {
       conversationId: 'conversation-1',
@@ -18,13 +18,13 @@ it('copies PDF fallback flags into the request payload', () => {
     conversation: { conversationId: 'conversation-1', endpoint: EModelEndpoint.agents },
     endpointOption: { endpoint: EModelEndpoint.agents },
     fileInputMode: FileInputMode.TEXT_FALLBACK,
-    fileFallbackAttempted: true,
+    fileFallbackAttempted: attempted,
   } as TSubmission;
 
   expect(createPayload(submission).payload).toEqual(
     expect.objectContaining({
       fileInputMode: 'text_fallback',
-      fileFallbackAttempted: true,
+      fileFallbackAttempted: attempted,
     }),
   );
 });
