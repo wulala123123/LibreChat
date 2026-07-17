@@ -75,6 +75,10 @@ export enum SettingsViews {
   advanced = 'advanced',
 }
 
+export enum FileInputMode {
+  TEXT_FALLBACK = 'text_fallback',
+}
+
 /** Validates any FileSources value — use for file metadata, DB records, and upload routing. */
 export const fileSourceSchema = z.nativeEnum(FileSources);
 
@@ -2510,6 +2514,8 @@ export enum ErrorTypes {
    * Invalid request error, API rejected request
    */
   INVALID_REQUEST = 'invalid_request_error',
+  /** Provider rejected native file input. */
+  FILE_INPUT_UNSUPPORTED = 'FILE_INPUT_UNSUPPORTED',
   /**
    * Invalid action request error, likely not on list of allowed domains
    */

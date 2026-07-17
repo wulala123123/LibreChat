@@ -15,6 +15,7 @@ const {
 } = require('@librechat/api');
 const {
   Constants,
+  FileInputMode,
   FileSources,
   Tools,
   ContentTypes,
@@ -1321,6 +1322,13 @@ class BaseClient {
     return audioResult.files;
   }
 
+  isFileTextFallback() {
+    return (
+      this.options.req?.body?.fileInputMode === FileInputMode.TEXT_FALLBACK &&
+      this.options.req?.body?.fileFallbackAttempted === true
+    );
+  }
+
   /**
    * Extracts text context from attachments and sets it on the message.
    * This handles text that was already extracted from files (OCR, transcriptions, document text, etc.)
@@ -1333,6 +1341,7 @@ class BaseClient {
       attachments,
       req: this.options?.req,
       tokenCountFn: (text) => countTokens(text),
+      fileInputMode: this.isFileTextFallback() ? FileInputMode.TEXT_FALLBACK : undefined,
     });
 
     if (fileContext) {
@@ -1352,6 +1361,7 @@ class BaseClient {
 
     const provider = this.options.agent?.provider ?? this.options.endpoint;
     const isBedrock = provider === EModelEndpoint.bedrock;
+    const useFileTextFallback = this.isFileTextFallback();
 
     if (!this._mergedFileConfig) {
       this._mergedFileConfig = mergeFileConfig(this.options.req?.config?.fileConfig);
@@ -1367,6 +1377,15 @@ class BaseClient {
       /** @type {FileSources} */
       const source = file.source ?? FileSources.local;
       if (source === FileSources.text) {
+        allFiles.push(file);
+        continue;
+      }
+      const usePdfTextFallback =
+        useFileTextFallback &&
+        file.type === 'application/pdf' &&
+        file.source !== FileSources.text &&
+        !!file.text?.trim();
+      if (usePdfTextFallback) {
         allFiles.push(file);
         continue;
       }

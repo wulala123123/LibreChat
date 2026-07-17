@@ -1,6 +1,10 @@
 const { Constants } = require('librechat-data-provider');
 const { FakeClient, initializeFakeClient } = require('./FakeClient');
 
+jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('@librechat/api'),
+  countTokens: jest.fn((text) => text.length),
+}));
 jest.mock('~/db/connect');
 jest.mock('~/server/services/Config', () => ({
   getAppConfig: jest.fn().mockResolvedValue({
@@ -1314,6 +1318,107 @@ describe('BaseClient', () => {
       );
       expect(userSave[0].files).toHaveLength(1);
       expect(userSave[0].files[0].file_id).toBe('file-abc');
+    });
+  });
+
+  describe('PDF text fallback attachments', () => {
+    const pdf = {
+      file_id: 'pdf-1',
+      filename: 'report.pdf',
+      type: 'application/pdf',
+      source: 'local',
+      text: 'Fallback PDF text',
+    };
+    const image = {
+      file_id: 'image-1',
+      filename: 'chart.png',
+      type: 'image/png',
+      source: 'local',
+    };
+
+    beforeEach(() => {
+      TestClient.options = {
+        ...TestClient.options,
+        req: {
+          body: { fileTokenLimit: 1000 },
+          config: {},
+        },
+      };
+      TestClient.addDocuments = jest.fn().mockResolvedValue([pdf]);
+      TestClient.addImageURLs = jest.fn().mockResolvedValue([image]);
+    });
+
+    it('uses native PDF and preserves images on the first attempt', async () => {
+      const message = {};
+
+      await TestClient.addFileContextToMessage(message, [pdf, image]);
+      await TestClient.processAttachments(message, [pdf, image]);
+
+      expect(message.fileContext).toBeUndefined();
+      expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [pdf]);
+      expect(TestClient.addImageURLs).toHaveBeenCalledWith(message, [image]);
+    });
+
+    it('uses PDF text and preserves images in fallback mode', async () => {
+      TestClient.options.req.body = {
+        fileInputMode: 'text_fallback',
+        fileFallbackAttempted: true,
+        fileTokenLimit: 1000,
+      };
+      const message = {};
+
+      await TestClient.addFileContextToMessage(message, [pdf, image]);
+      await TestClient.processAttachments(message, [pdf, image]);
+
+      expect(message.fileContext).toContain('Fallback PDF text');
+      expect(TestClient.addDocuments).not.toHaveBeenCalled();
+      expect(TestClient.addImageURLs).toHaveBeenCalledWith(message, [image]);
+    });
+
+    it.each([
+      ['false', { fileInputMode: 'text_fallback', fileFallbackAttempted: false }],
+      ['missing', { fileInputMode: 'text_fallback' }],
+    ])('keeps native PDF when fallback attempted is %s', async (_label, body) => {
+      TestClient.options.req.body = { ...body, fileTokenLimit: 1000 };
+      const message = {};
+
+      await TestClient.addFileContextToMessage(message, [pdf]);
+      await TestClient.processAttachments(message, [pdf]);
+
+      expect(message.fileContext).toBeUndefined();
+      expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [pdf]);
+    });
+
+    it('keeps native PDF when its dormant text is empty', async () => {
+      TestClient.options.req.body = {
+        fileInputMode: 'text_fallback',
+        fileFallbackAttempted: true,
+        fileTokenLimit: 1000,
+      };
+      const emptyPdf = { ...pdf, text: '   ' };
+      const message = {};
+
+      await TestClient.addFileContextToMessage(message, [emptyPdf]);
+      await TestClient.processAttachments(message, [emptyPdf]);
+
+      expect(message.fileContext).toBeUndefined();
+      expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [emptyPdf]);
+    });
+
+    it('keeps text-source PDFs on the existing text context path', async () => {
+      TestClient.options.req.body = {
+        fileInputMode: 'text_fallback',
+        fileFallbackAttempted: true,
+        fileTokenLimit: 1000,
+      };
+      const textPdf = { ...pdf, source: 'text' };
+      const message = {};
+
+      await TestClient.addFileContextToMessage(message, [textPdf]);
+      await TestClient.processAttachments(message, [textPdf]);
+
+      expect(message.fileContext).toContain('Fallback PDF text');
+      expect(TestClient.addDocuments).not.toHaveBeenCalled();
     });
   });
 
