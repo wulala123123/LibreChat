@@ -411,7 +411,6 @@ describe('useSSE file fallback', () => {
     });
     await emit(sse, 'message', { data: JSON.stringify({ sync: true }) });
     await emit(sse, 'message', { data: JSON.stringify({ message: {}, text: '' }) });
-    await emit(sse, 'message', { data: JSON.stringify({ final: true }) });
 
     expect(mockSetAbortScroll).toHaveBeenCalledWith(false);
     expect(mockCreatedHandler).toHaveBeenCalledTimes(1);
@@ -420,12 +419,25 @@ describe('useSSE file fallback', () => {
     expect(mockUsageHandler).toHaveBeenCalledTimes(1);
     expect(mockSyncHandler).toHaveBeenCalledTimes(1);
     expect(mockMessageHandler).toHaveBeenCalledWith('', expect.any(Object));
-    expect(mockFinalHandler).toHaveBeenCalledTimes(1);
 
     await emit(sse, 'error', errorEvent(fallbackPayload));
 
     expect(mockSetSubmission).toHaveBeenCalledTimes(1);
     expect(mockErrorHandler).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('does not retry after a final event', async () => {
+    const { sse, unmount } = renderStream();
+
+    await emit(sse, 'message', { data: JSON.stringify({ final: true }) });
+    expect(mockFinalHandler).toHaveBeenCalledTimes(1);
+    await emit(sse, 'error', errorEvent(fallbackPayload));
+
+    expect(mockErrorHandler).toHaveBeenCalledTimes(1);
+    expect(mockSetSubmission).not.toHaveBeenCalled();
+    expect(mockShowToast).not.toHaveBeenCalled();
 
     unmount();
   });
