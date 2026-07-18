@@ -1,6 +1,6 @@
 services:
   api:
-    image: librechat-custom:v0.8.7-3
+    image: librechat-custom:v0.8.7-4
     ports: !override
       - '127.0.0.1:3080:3080'
     volumes:
