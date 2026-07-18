@@ -2286,7 +2286,7 @@ Run:
 
 ```powershell
 $Key = "$HOME/.ssh/google_compute_engine"
-ssh -i $Key -o IdentitiesOnly=yes wwwlu@136.110.120.0 "set -e; stamp=20260717-single-attachment-v0.8.7-4; sudo mkdir -p /opt/librechat/backups/$stamp; sudo cp /opt/librechat/compose.cloud.yml /opt/librechat/backups/$stamp/compose.cloud.yml; sudo cp /opt/librechat/librechat.yaml /opt/librechat/backups/$stamp/librechat.yaml; sudo install -m 0644 /tmp/compose.cloud.v0.8.7-4.yml /opt/librechat/compose.cloud.yml; cd /opt/librechat; sudo docker compose -f docker-compose.yml -f compose.cloud.yml up -d api; sudo docker inspect LibreChat --format '{{.Config.Image}}'"
+ssh -i $Key -o IdentitiesOnly=yes wwwlu@136.110.120.0 "set -e; stamp=20260718-single-attachment-v0.8.7-4; sudo mkdir -p /opt/librechat/backups/$stamp; sudo cp /opt/librechat/compose.cloud.yml /opt/librechat/backups/$stamp/compose.cloud.yml; sudo cp /opt/librechat/librechat.yaml /opt/librechat/backups/$stamp/librechat.yaml; sudo install -m 0644 /tmp/compose.cloud.v0.8.7-4.yml /opt/librechat/compose.cloud.yml; cd /opt/librechat; sudo docker compose -f docker-compose.yml -f compose.cloud.yml up -d --no-deps api; sudo docker inspect LibreChat --format '{{.Config.Image}}'"
 ```
 
 Expected: final line is `librechat-custom:v0.8.7-4`. Do not alter MongoDB, Meilisearch, RAG, admin panel, Sub2API, or Nginx Proxy Manager services.
@@ -2321,7 +2321,7 @@ If any production check fails, run:
 
 ```powershell
 $Key = "$HOME/.ssh/google_compute_engine"
-ssh -i $Key -o IdentitiesOnly=yes wwwlu@136.110.120.0 "set -e; sudo cp /opt/librechat/backups/20260717-single-attachment-v0.8.7-4/compose.cloud.yml /opt/librechat/compose.cloud.yml; cd /opt/librechat; sudo docker compose -f docker-compose.yml -f compose.cloud.yml up -d api; sudo docker inspect LibreChat --format '{{.Config.Image}}'; curl -fsS http://127.0.0.1:3080/api/config >/dev/null"
+ssh -i $Key -o IdentitiesOnly=yes wwwlu@136.110.120.0 "set -e; sudo cp /opt/librechat/backups/20260718-single-attachment-v0.8.7-4/compose.cloud.yml /opt/librechat/compose.cloud.yml; cd /opt/librechat; sudo docker compose -f docker-compose.yml -f compose.cloud.yml up -d --no-deps api; sudo docker inspect LibreChat --format '{{.Config.Image}}'; curl -fsS http://127.0.0.1:3080/api/config >/dev/null"
 ```
 
 Expected: image returns to `librechat-custom:v0.8.7-3` and the local config request succeeds. Files uploaded under `v0.8.7-4` remain readable because `v0.8.7-3` ignores dormant text on original-source PDF rows.
