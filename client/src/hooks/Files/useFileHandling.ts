@@ -13,10 +13,24 @@ import {
   getEndpointFileConfig,
   defaultAssistantsVersion,
 } from 'librechat-data-provider';
-import type { EModelEndpoint, TEndpointsConfig, TError } from 'librechat-data-provider';
-import type { TConversation } from 'librechat-data-provider';
+import type {
+  TError,
+  TConversation,
+  EModelEndpoint,
+  TEndpointsConfig,
+  EndpointFileConfig,
+} from 'librechat-data-provider';
 import type { ExtendedFile, FileSetter } from '~/common';
-import { logger, validateFiles, cachePreview, getCachedPreview, removePreviewEntry } from '~/utils';
+import type { UploadOptionContext } from '~/utils';
+import {
+  logger,
+  validateFiles,
+  cachePreview,
+  getAutoUploadRoute,
+  getCachedPreview,
+  removePreviewEntry,
+  AUTO_UPLOAD_RESOURCE,
+} from '~/utils';
 import { useGetFileConfig, useUploadFileMutation } from '~/data-provider';
 import useLocalize, { TranslationKeys } from '~/hooks/useLocalize';
 import { useDelayedUploadToast } from './useDelayedUploadToast';
@@ -24,6 +38,11 @@ import { useChatContext } from '~/Providers/ChatContext';
 import store, { ephemeralAgentByConvoId } from '~/store';
 import useClientResize from './useClientResize';
 import useUpdateFiles from './useUpdateFiles';
+
+type AutoRouteContext = Pick<
+  UploadOptionContext,
+  'provider' | 'endpointType' | 'useResponsesApi' | 'contextEnabled' | 'endpointSupportedMimeTypes'
+>;
 
 type UseFileHandling = {
   fileSetter?: FileSetter;
@@ -33,6 +52,8 @@ type UseFileHandling = {
   endpointOverride?: EModelEndpoint | string;
   /** Overrides `endpointType` independently from `endpointOverride` */
   endpointTypeOverride?: EModelEndpoint | string;
+  endpointFileConfigOverride?: EndpointFileConfig;
+  autoRouteContext?: AutoRouteContext;
 };
 
 export type FileHandlingState = {
@@ -80,6 +101,26 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   const { data: fileConfig = null } = useGetFileConfig({
     select: (data) => mergeFileConfig(data),
   });
+  const endpointFileConfig =
+    params?.endpointFileConfigOverride ??
+    getEndpointFileConfig({ endpoint, fileConfig, endpointType });
+
+  const resolveAutoRoute = (file: File) =>
+    getAutoUploadRoute(file, {
+      provider: params?.autoRouteContext?.provider,
+      useResponsesApi: params?.autoRouteContext?.useResponsesApi,
+      contextEnabled: params?.autoRouteContext?.contextEnabled ?? false,
+      endpoint,
+      endpointType: params?.autoRouteContext?.endpointType ?? endpointType,
+      fileConfig,
+      endpointSupportedMimeTypes:
+        params?.autoRouteContext?.endpointSupportedMimeTypes ??
+        endpointFileConfig.supportedMimeTypes,
+      fileSearchEnabled: false,
+      codeEnabled: false,
+      fileSearchAllowedByAgent: false,
+      codeAllowedByAgent: false,
+    });
 
   const displayToast = useCallback(() => {
     if (errors.length > 1) {
@@ -212,6 +253,9 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     if (height) {
       formData.append('height', height.toString());
     }
+    if (extendedFile.preparePdfFallback === true) {
+      formData.append('file_fallback', 'text');
+    }
 
     const metadata = params?.additionalMetadata ?? {};
     if (params?.additionalMetadata) {
@@ -267,21 +311,30 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     uploadFile.mutate(formData);
   };
 
-  const loadImage = (extendedFile: ExtendedFile, preview: string) => {
-    const img = new Image();
-    img.onload = async () => {
-      extendedFile.width = img.width;
-      extendedFile.height = img.height;
-      extendedFile = {
-        ...extendedFile,
-        progress: 0.6,
+  const loadImage = (extendedFile: ExtendedFile, preview: string) =>
+    new Promise<void>((resolve, reject) => {
+      const img = new Image();
+      const upload = async (file: ExtendedFile) => {
+        try {
+          await startUpload(file);
+          resolve();
+        } catch (error) {
+          reject(error);
+        }
       };
-      replaceFile(extendedFile);
-
-      await startUpload(extendedFile);
-    };
-    img.src = preview;
-  };
+      img.onload = () => {
+        extendedFile.width = img.width;
+        extendedFile.height = img.height;
+        extendedFile = {
+          ...extendedFile,
+          progress: 0.6,
+        };
+        replaceFile(extendedFile);
+        void upload(extendedFile);
+      };
+      img.onerror = () => void upload(extendedFile);
+      img.src = preview;
+    });
 
   const handleFiles = async (_files: FileList | File[], _toolResource?: string) => {
     abortControllerRef.current = new AbortController();
@@ -289,11 +342,19 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     /* Validate files */
     let filesAreValid: boolean;
     try {
-      const endpointFileConfig = getEndpointFileConfig({
-        endpoint,
-        fileConfig,
-        endpointType,
-      });
+      const isAutoUpload = _toolResource === AUTO_UPLOAD_RESOURCE;
+      const unsupportedFile = isAutoUpload
+        ? fileList.find((file) => resolveAutoRoute(file).kind === 'unsupported')
+        : undefined;
+      if (unsupportedFile) {
+        setError('com_error_files_validation');
+        setFilesLoading(false);
+        return;
+      }
+      const resolveToolResource = isAutoUpload
+        ? (file: File) =>
+            resolveAutoRoute(file).kind === 'context' ? EToolResources.context : undefined
+        : undefined;
 
       filesAreValid = validateFiles({
         files,
@@ -301,7 +362,8 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         setError,
         fileConfig,
         endpointFileConfig,
-        toolResource: _toolResource,
+        toolResource: isAutoUpload ? undefined : _toolResource,
+        resolveToolResource,
       });
     } catch (error) {
       console.error('file validation error', error);
@@ -331,9 +393,14 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
           size: originalFile.size,
         };
 
-        if (_toolResource != null && _toolResource !== '') {
+        const route =
+          _toolResource === AUTO_UPLOAD_RESOURCE ? resolveAutoRoute(originalFile) : undefined;
+        if (route?.kind === 'context') {
+          initialExtendedFile.tool_resource = EToolResources.context;
+        } else if (_toolResource && _toolResource !== AUTO_UPLOAD_RESOURCE) {
           initialExtendedFile.tool_resource = _toolResource;
         }
+        initialExtendedFile.preparePdfFallback = route?.preparePdfFallback || undefined;
 
         // Add file immediately to show in UI
         addFile(initialExtendedFile);
@@ -412,7 +479,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
 
           const isImage = finalProcessedFile.type.split('/')[0] === 'image';
           if (isImage) {
-            loadImage(updatedExtendedFile, newPreview);
+            await loadImage(updatedExtendedFile, newPreview);
             continue;
           }
 
@@ -429,7 +496,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
           replaceFile(readyExtendedFile);
 
           if (isImage) {
-            loadImage(readyExtendedFile, initialPreview);
+            await loadImage(readyExtendedFile, initialPreview);
             continue;
           }
 

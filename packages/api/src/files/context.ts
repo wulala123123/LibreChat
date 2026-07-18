@@ -1,9 +1,9 @@
 import { logger } from '@librechat/data-schemas';
-import { FileSources, mergeFileConfig } from 'librechat-data-provider';
+import { FileInputMode, FileSources, mergeFileConfig } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
+import type { TokenCountFn } from '~/utils/text';
 import type { ServerRequest } from '~/types';
 import { processTextWithTokenLimit } from '~/utils/text';
-import type { TokenCountFn } from '~/utils/text';
 
 /**
  * Extracts text context from attachments and returns formatted text.
@@ -18,10 +18,12 @@ export async function extractFileContext({
   attachments,
   req,
   tokenCountFn,
+  fileInputMode,
 }: {
   attachments: IMongoFile[];
   req?: ServerRequest;
   tokenCountFn: TokenCountFn;
+  fileInputMode?: FileInputMode;
 }): Promise<string | undefined> {
   if (!attachments || attachments.length === 0) {
     return undefined;
@@ -39,21 +41,30 @@ export async function extractFileContext({
 
   for (const file of attachments) {
     const source = file.source ?? FileSources.local;
-    if (source === FileSources.text && file.text) {
-      const { text: limitedText, wasTruncated } = await processTextWithTokenLimit({
-        text: file.text,
-        tokenLimit: fileTokenLimit,
-        tokenCountFn,
-      });
+    const isTextFile = source === FileSources.text;
+    const isFallbackPdf =
+      fileInputMode === FileInputMode.TEXT_FALLBACK &&
+      file.type === 'application/pdf' &&
+      source !== FileSources.text &&
+      !!file.text?.trim();
 
-      if (wasTruncated) {
-        logger.debug(
-          `[extractFileContext] Text content truncated for file: ${file.filename} due to token limits`,
-        );
-      }
-
-      resultText += `${!resultText ? 'Attached document(s):\n```md' : '\n\n---\n\n'}# "${file.filename}"\n${limitedText}\n`;
+    if (!file.text || (!isTextFile && !isFallbackPdf)) {
+      continue;
     }
+
+    const { text: limitedText, wasTruncated } = await processTextWithTokenLimit({
+      text: file.text,
+      tokenLimit: fileTokenLimit,
+      tokenCountFn,
+    });
+
+    if (wasTruncated) {
+      logger.debug(
+        `[extractFileContext] Text content truncated for file: ${file.filename} due to token limits`,
+      );
+    }
+
+    resultText += `${!resultText ? 'Attached document(s):\n```md' : '\n\n---\n\n'}# "${file.filename}"\n${limitedText}\n`;
   }
 
   if (resultText) {

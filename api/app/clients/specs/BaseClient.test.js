@@ -1,6 +1,10 @@
 const { Constants } = require('librechat-data-provider');
 const { FakeClient, initializeFakeClient } = require('./FakeClient');
 
+jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('@librechat/api'),
+  countTokens: jest.fn((text) => text.length),
+}));
 jest.mock('~/db/connect');
 jest.mock('~/server/services/Config', () => ({
   getAppConfig: jest.fn().mockResolvedValue({
@@ -1314,6 +1318,204 @@ describe('BaseClient', () => {
       );
       expect(userSave[0].files).toHaveLength(1);
       expect(userSave[0].files[0].file_id).toBe('file-abc');
+    });
+  });
+
+  describe('PDF text fallback attachments', () => {
+    const pdf = {
+      file_id: 'pdf-1',
+      filename: 'report.pdf',
+      type: 'application/pdf',
+      source: 'local',
+      text: 'Fallback PDF text',
+    };
+    const image = {
+      file_id: 'image-1',
+      filename: 'chart.png',
+      type: 'image/png',
+      source: 'local',
+    };
+
+    beforeEach(() => {
+      TestClient.options = {
+        ...TestClient.options,
+        req: {
+          body: { fileTokenLimit: 1000 },
+          config: {},
+        },
+      };
+      TestClient.addDocuments = jest.fn().mockResolvedValue([pdf]);
+      TestClient.addImageURLs = jest.fn().mockResolvedValue([image]);
+    });
+
+    it('uses native PDF and preserves images on the first attempt', async () => {
+      const message = {};
+
+      await TestClient.addFileContextToMessage(message, [pdf, image]);
+      await TestClient.processAttachments(message, [pdf, image]);
+
+      expect(message.fileContext).toBeUndefined();
+      expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [pdf]);
+      expect(TestClient.addImageURLs).toHaveBeenCalledWith(message, [image]);
+    });
+
+    it('uses PDF text and preserves images in fallback mode', async () => {
+      TestClient.options.req.body = {
+        fileInputMode: 'text_fallback',
+        fileFallbackAttempted: true,
+        fileTokenLimit: 1000,
+      };
+      const message = {};
+
+      await TestClient.addFileContextToMessage(message, [pdf, image]);
+      const files = await TestClient.processAttachments(message, [pdf, image]);
+
+      expect(message.fileContext).toContain('Fallback PDF text');
+      expect(TestClient.addDocuments).not.toHaveBeenCalled();
+      expect(TestClient.addImageURLs).toHaveBeenCalledWith(message, [image]);
+      expect(files).toEqual([pdf, image]);
+    });
+
+    it.each([
+      ['false', { fileInputMode: 'text_fallback', fileFallbackAttempted: false }],
+      ['missing', { fileInputMode: 'text_fallback' }],
+    ])('keeps native PDF when fallback attempted is %s', async (_label, body) => {
+      TestClient.options.req.body = { ...body, fileTokenLimit: 1000 };
+      const message = {};
+
+      await TestClient.addFileContextToMessage(message, [pdf]);
+      await TestClient.processAttachments(message, [pdf]);
+
+      expect(message.fileContext).toBeUndefined();
+      expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [pdf]);
+    });
+
+    it.each([
+      ['missing', { fileFallbackAttempted: true }],
+      ['invalid', { fileInputMode: 'native', fileFallbackAttempted: true }],
+    ])('keeps native PDF when fallback mode is %s', async (_label, body) => {
+      TestClient.options.req.body = { ...body, fileTokenLimit: 1000 };
+      const message = {};
+
+      await TestClient.addFileContextToMessage(message, [pdf]);
+      const files = await TestClient.processAttachments(message, [pdf]);
+
+      expect(message.fileContext).toBeUndefined();
+      expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [pdf]);
+      expect(files).toEqual([pdf]);
+    });
+
+    it.each([
+      [
+        'request override',
+        {
+          body: {
+            fileInputMode: 'text_fallback',
+            fileFallbackAttempted: true,
+            fileTokenLimit: 0,
+          },
+          config: {},
+        },
+      ],
+      [
+        'merged config',
+        {
+          body: { fileInputMode: 'text_fallback', fileFallbackAttempted: true },
+          config: { fileConfig: { fileTokenLimit: 0 } },
+        },
+      ],
+    ])('keeps native PDF when %s disables the fallback token budget', async (_label, req) => {
+      TestClient.options.req = req;
+      const message = {};
+
+      await TestClient.addFileContextToMessage(message, [pdf]);
+      const files = await TestClient.processAttachments(message, [pdf]);
+
+      expect(message.fileContext).toBeUndefined();
+      expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [pdf]);
+      expect(files).toEqual([pdf]);
+    });
+
+    it('keeps native PDF when its dormant text is empty', async () => {
+      TestClient.options.req.body = {
+        fileInputMode: 'text_fallback',
+        fileFallbackAttempted: true,
+        fileTokenLimit: 1000,
+      };
+      const emptyPdf = { ...pdf, text: '   ' };
+      const message = {};
+
+      await TestClient.addFileContextToMessage(message, [emptyPdf]);
+      const files = await TestClient.processAttachments(message, [emptyPdf]);
+
+      expect(message.fileContext).toBeUndefined();
+      expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [emptyPdf]);
+      expect(files).toEqual([emptyPdf]);
+    });
+
+    it('keeps text-source PDFs on the existing text context path', async () => {
+      TestClient.options.req.body = {
+        fileInputMode: 'text_fallback',
+        fileFallbackAttempted: true,
+        fileTokenLimit: 1000,
+      };
+      const textPdf = { ...pdf, source: 'text' };
+      const message = {};
+
+      await TestClient.addFileContextToMessage(message, [textPdf]);
+      await TestClient.processAttachments(message, [textPdf]);
+
+      expect(message.fileContext).toContain('Fallback PDF text');
+      expect(TestClient.addDocuments).not.toHaveBeenCalled();
+    });
+
+    it('preserves non-PDF attachment branches in fallback mode', async () => {
+      TestClient.options.endpoint = 'bedrock';
+      TestClient.options.req.body = {
+        fileInputMode: 'text_fallback',
+        fileFallbackAttempted: true,
+        fileTokenLimit: 1000,
+      };
+      const audio = { file_id: 'audio-1', type: 'audio/mpeg', source: 'local' };
+      const video = { file_id: 'video-1', type: 'video/mp4', source: 'local' };
+      const document = { file_id: 'document-1', type: 'text/csv', source: 'local' };
+      const embedded = {
+        file_id: 'embedded-1',
+        type: 'application/octet-stream',
+        source: 'local',
+        embedded: true,
+      };
+      const codeEnv = {
+        file_id: 'code-env-1',
+        type: 'application/octet-stream',
+        source: 'local',
+        metadata: {
+          codeEnvRef: {
+            kind: 'user',
+            id: 'user-1',
+            storage_session_id: 'storage-session-1',
+            file_id: 'provider-file-1',
+          },
+        },
+      };
+      const legacyCodeEnv = {
+        file_id: 'legacy-code-env-1',
+        type: 'application/octet-stream',
+        source: 'local',
+        metadata: { fileIdentifier: 'legacy-provider-file-1' },
+      };
+      const attachments = [pdf, audio, video, document, embedded, codeEnv, legacyCodeEnv];
+      const message = {};
+      TestClient.addDocuments.mockResolvedValue([document]);
+      TestClient.addVideos = jest.fn().mockResolvedValue([video]);
+      TestClient.addAudios = jest.fn().mockResolvedValue([audio]);
+
+      const files = await TestClient.processAttachments(message, attachments);
+
+      expect(TestClient.addDocuments).toHaveBeenCalledWith(message, [document]);
+      expect(TestClient.addVideos).toHaveBeenCalledWith(message, [video]);
+      expect(TestClient.addAudios).toHaveBeenCalledWith(message, [audio]);
+      expect(files).toEqual(attachments);
     });
   });
 

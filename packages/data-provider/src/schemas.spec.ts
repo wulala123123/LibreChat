@@ -1,16 +1,35 @@
 import {
   AnthropicEffort,
   ReasoningEffort,
+  ReasoningSummary,
   ReasoningMode,
   ReasoningContext,
   googleSettings,
   anthropicSettings,
   compactGoogleSchema,
+  openAISchema,
   eAnthropicEffortSchema,
   eReasoningEffortSchema,
   eReasoningModeSchema,
   eReasoningContextSchema,
 } from './schemas';
+
+describe('openAISchema reasoning summary opt-out', () => {
+  it('preserves an explicit empty reasoning summary value', () => {
+    const result = openAISchema.parse({
+      model: 'gpt-5',
+      reasoning_summary: ReasoningSummary.none,
+    });
+
+    expect(result).toHaveProperty('reasoning_summary', ReasoningSummary.none);
+  });
+
+  it('keeps an absent reasoning summary value absent', () => {
+    const result = openAISchema.parse({ model: 'gpt-5' });
+
+    expect(result).not.toHaveProperty('reasoning_summary');
+  });
+});
 
 describe('anthropicSettings', () => {
   describe('maxOutputTokens.reset()', () => {

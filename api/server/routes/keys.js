@@ -8,8 +8,8 @@ router.put('/', requireJwtAuth, async (req, res) => {
   if (req.body == null || typeof req.body !== 'object') {
     return res.status(400).send({ error: 'Invalid request body.' });
   }
-  const { name, value, expiresAt } = req.body;
-  await updateUserKey({ userId: req.user.id, name, value, expiresAt });
+  const { name, value } = req.body;
+  await updateUserKey({ userId: req.user.id, name, value, expiresAt: null });
   res.status(201).send();
 });
 

@@ -1,5 +1,15 @@
-import { renderHook, act } from '@testing-library/react';
-import { Constants, EModelEndpoint, getEndpointFileConfig } from 'librechat-data-provider';
+import { renderHook, act, waitFor } from '@testing-library/react';
+import {
+  Constants,
+  EToolResources,
+  EModelEndpoint,
+  mergeFileConfig,
+  getEndpointFileConfig,
+} from 'librechat-data-provider';
+import type { EndpointFileConfig } from 'librechat-data-provider';
+import { AUTO_UPLOAD_RESOURCE } from '~/utils/files';
+
+const mockFileConfig = mergeFileConfig(undefined);
 
 beforeAll(() => {
   global.URL.createObjectURL = jest.fn(() => 'blob:mock-url');
@@ -21,6 +31,10 @@ beforeAll(() => {
 const mockShowToast = jest.fn();
 const mockSetFilesLoading = jest.fn();
 const mockMutate = jest.fn();
+const mockAddFile = jest.fn();
+const mockReplaceFile = jest.fn();
+const mockUpdateFileById = jest.fn();
+const mockDeleteFileById = jest.fn();
 const mockProcessFileForUpload = jest.fn(
   async (_file: File, _quality?: number, _onProgress?: (progress: number) => void) => _file,
 );
@@ -64,7 +78,7 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 
 jest.mock('~/data-provider', () => ({
-  useGetFileConfig: jest.fn(() => ({ data: null })),
+  useGetFileConfig: jest.fn(() => ({ data: mockFileConfig })),
   useUploadFileMutation: jest.fn((_opts: Record<string, unknown>) => ({
     mutate: mockMutate,
   })),
@@ -99,14 +113,16 @@ jest.mock('../useClientResize', () => ({
 jest.mock('../useUpdateFiles', () => ({
   __esModule: true,
   default: jest.fn(() => ({
-    addFile: jest.fn(),
-    replaceFile: jest.fn(),
-    updateFileById: jest.fn(),
-    deleteFileById: jest.fn(),
+    addFile: mockAddFile,
+    replaceFile: mockReplaceFile,
+    updateFileById: mockUpdateFileById,
+    deleteFileById: mockDeleteFileById,
   })),
 }));
 
 jest.mock('~/utils', () => ({
+  AUTO_UPLOAD_RESOURCE: jest.requireActual('~/utils/files').AUTO_UPLOAD_RESOURCE,
+  getAutoUploadRoute: jest.requireActual('~/utils/files').getAutoUploadRoute,
   logger: { log: jest.fn() },
   validateFiles: jest.fn(() => true),
   cachePreview: jest.fn(),
@@ -161,7 +177,7 @@ describe('useFileHandling', () => {
       const configResult = getEndpointFileConfig({
         endpoint: 'openAI',
         endpointType: 'custom',
-        fileConfig: null,
+        fileConfig: mockFileConfig,
       });
       expect(validateCall.endpointFileConfig).toEqual(configResult);
     });
@@ -189,7 +205,7 @@ describe('useFileHandling', () => {
       const agentsConfig = getEndpointFileConfig({
         endpoint: EModelEndpoint.agents,
         endpointType: EModelEndpoint.agents,
-        fileConfig: null,
+        fileConfig: mockFileConfig,
       });
       expect(validateCall.endpointFileConfig).toEqual(agentsConfig);
     });
@@ -215,7 +231,7 @@ describe('useFileHandling', () => {
       const anthropicConfig = getEndpointFileConfig({
         endpoint: 'anthropic',
         endpointType: undefined,
-        fileConfig: null,
+        fileConfig: mockFileConfig,
       });
       expect(validateCall.endpointFileConfig).toEqual(anthropicConfig);
     });
@@ -434,5 +450,132 @@ describe('useFileHandling', () => {
       expect(uploadedFile.name).toBe('photo.jpg');
       expect(uploadedFile.type).toBe('image/jpeg');
     });
+  });
+
+  it('routes image, PDF, and DOCX independently in one automatic selection', async () => {
+    const image = new File(['image'], 'photo.png', { type: 'image/png' });
+    const pdf = new File(['pdf'], 'report.pdf', { type: 'application/pdf' });
+    const docx = new File(['docx'], 'notes.docx', {
+      type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+
+    const useFileHandling = await loadHook();
+    const { result } = renderHook(() =>
+      useFileHandling({
+        autoRouteContext: {
+          provider: 'openAI',
+          useResponsesApi: true,
+          contextEnabled: true,
+        },
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleFiles([image, pdf, docx], AUTO_UPLOAD_RESOURCE);
+    });
+
+    const forms = mockMutate.mock.calls.map(([form]) => form as FormData);
+    expect(forms).toHaveLength(3);
+    expect(forms[0].get('tool_resource')).toBeNull();
+    expect(forms[0].get('file_fallback')).toBeNull();
+    expect(forms[1].get('tool_resource')).toBeNull();
+    expect(forms[1].get('file_fallback')).toBe('text');
+    expect(forms[2].get('tool_resource')).toBe(EToolResources.context);
+    expect(forms[2].get('file_fallback')).toBeNull();
+  });
+
+  it('uses resolved provider config for automatic uploads without changing multipart routing', async () => {
+    mockConversation = {
+      conversationId: 'convo-1',
+      endpoint: EModelEndpoint.agents,
+      endpointType: EModelEndpoint.agents,
+    };
+    const endpointFileConfig: EndpointFileConfig = {
+      supportedMimeTypes: [/^.+$/],
+    };
+    const customFile = new File(['custom'], 'custom.bin', {
+      type: 'application/x-custom',
+    });
+
+    const useFileHandling = await loadHook();
+    const { result } = renderHook(() =>
+      useFileHandling({
+        autoRouteContext: {
+          provider: 'Moonshot',
+          endpointType: EModelEndpoint.custom,
+          endpointSupportedMimeTypes: endpointFileConfig.supportedMimeTypes,
+          useResponsesApi: false,
+          contextEnabled: false,
+        },
+        endpointFileConfigOverride: endpointFileConfig,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleFiles([customFile], AUTO_UPLOAD_RESOURCE);
+    });
+
+    expect(mockValidateFiles).toHaveBeenCalledWith(expect.objectContaining({ endpointFileConfig }));
+    expect(mockMutate).toHaveBeenCalledTimes(1);
+    const formData: FormData = mockMutate.mock.calls[0][0];
+    expect(formData.get('endpoint')).toBe(EModelEndpoint.agents);
+    expect(formData.get('endpointType')).toBe(EModelEndpoint.agents);
+    expect(formData.get('tool_resource')).toBeNull();
+  });
+
+  it('rejects an unsupported automatic selection with a localized validation error', async () => {
+    const unsupported = new File(['archive'], 'archive.bin', {
+      type: 'application/octet-stream',
+    });
+
+    const useFileHandling = await loadHook();
+    const { result } = renderHook(() =>
+      useFileHandling({
+        autoRouteContext: {
+          provider: 'unknown',
+          useResponsesApi: false,
+          contextEnabled: false,
+        },
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleFiles([unsupported], AUTO_UPLOAD_RESOURCE);
+    });
+
+    expect(mockMutate).not.toHaveBeenCalled();
+    expect(mockValidateFiles).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockLocalize).toHaveBeenCalledWith('com_error_files_validation'));
+  });
+
+  it('rejects an automatic selection before side effects when a later file is unsupported', async () => {
+    const supported = new File(['pdf'], 'report.pdf', { type: 'application/pdf' });
+    const unsupported = new File(['archive'], 'archive.bin', {
+      type: 'application/octet-stream',
+    });
+
+    const useFileHandling = await loadHook();
+    const { result } = renderHook(() =>
+      useFileHandling({
+        autoRouteContext: {
+          provider: 'openAI',
+          useResponsesApi: true,
+          contextEnabled: false,
+        },
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleFiles([supported, unsupported], AUTO_UPLOAD_RESOURCE);
+    });
+
+    expect(mockValidateFiles).not.toHaveBeenCalled();
+    expect(global.URL.createObjectURL).not.toHaveBeenCalled();
+    expect(mockMutate).not.toHaveBeenCalled();
+    expect(mockAddFile).not.toHaveBeenCalled();
+    expect(mockReplaceFile).not.toHaveBeenCalled();
+    expect(mockUpdateFileById).not.toHaveBeenCalled();
+    expect(mockDeleteFileById).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockLocalize).toHaveBeenCalledWith('com_error_files_validation'));
   });
 });

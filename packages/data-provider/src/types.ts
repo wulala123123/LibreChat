@@ -15,6 +15,7 @@ import type { SettingDefinition } from './generate';
 import type { TMinimalFeedback } from './feedback';
 import type { ContentTypes } from './types/runs';
 import type { Agent } from './types/assistants';
+import type { FileInputMode } from './config';
 
 export * from './schemas';
 
@@ -139,6 +140,8 @@ export type TPayload = Partial<TMessage> &
     manualSkills?: string[];
     /** Browser IANA timezone (e.g. `America/New_York`) used to resolve local-time prompt variables server-side. */
     timezone?: string;
+    fileInputMode?: FileInputMode;
+    fileFallbackAttempted?: boolean;
   };
 
 export type TEditedContent =
@@ -172,6 +175,8 @@ export type TSubmission = {
   addedConvo?: TConversation;
   /** Skills the user invoked via the `$` popover for this submission. */
   manualSkills?: string[];
+  fileInputMode?: FileInputMode;
+  fileFallbackAttempted?: boolean;
 };
 
 export type EventSubmission = Omit<TSubmission, 'initialResponse'> & { initialResponse: TMessage };

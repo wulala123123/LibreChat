@@ -57,6 +57,40 @@ describe('bedrockEndpointSchema', () => {
   });
 });
 
+describe('openAIEndpointSchema', () => {
+  it('preserves native feature defaults', () => {
+    const result = configSchema.safeParse({
+      version: '1.0',
+      endpoints: {
+        openAI: {
+          defaultWebSearch: true,
+          defaultReasoningSummary: 'auto',
+        },
+      },
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) {
+      return;
+    }
+    expect(result.data.endpoints?.openAI).toMatchObject({
+      defaultWebSearch: true,
+      defaultReasoningSummary: 'auto',
+    });
+  });
+
+  it('rejects an invalid reasoning summary default', () => {
+    const result = configSchema.safeParse({
+      version: '1.0',
+      endpoints: {
+        openAI: { defaultReasoningSummary: 'full-chain-of-thought' },
+      },
+    });
+
+    expect(result.success).toBe(false);
+  });
+});
+
 describe('resolveEndpointType', () => {
   describe('non-agents endpoints', () => {
     it('returns the config type for a custom endpoint', () => {

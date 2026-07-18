@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { v4 } from 'uuid';
 import { SSE } from 'sse.js';
 import { useSetRecoilState } from 'recoil';
+import { useToastContext } from '@librechat/client';
 import {
   request,
   UsageEvents,
@@ -22,14 +23,18 @@ import type { TResData } from '~/common';
 import { clearAllDrafts, applyPendingAction, findPendingActionMessageIndex } from '~/utils';
 import { useGetStartupConfig, useGetUserBalance } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { startFileFallback } from './fileFallback';
 import useEventHandlers from './useEventHandlers';
 import useUsageHandler from './useUsageHandler';
+import useLocalize from '~/hooks/useLocalize';
 import store from '~/store';
 
 type ChatHelpers = Pick<
   EventHandlerParams,
   'setMessages' | 'getMessages' | 'setConversation' | 'setIsSubmitting' | 'newConversation'
 >;
+
+type ErrorMessageEvent = MessageEvent & { responseCode?: number };
 
 export default function useSSE(
   submission: TSubmission | null,
@@ -38,6 +43,9 @@ export default function useSSE(
   runIndex = 0,
 ) {
   const setActiveRunId = useSetRecoilState(store.activeRunFamily(runIndex));
+  const setSubmission = useSetRecoilState(store.submissionByIndex(runIndex));
+  const { showToast } = useToastContext();
+  const localize = useLocalize();
 
   const { token, isAuthenticated } = useAuthContext();
   const [completed, setCompleted] = useState(new Set());
@@ -90,6 +98,9 @@ export default function useSSE(
     }
 
     let { userMessage } = submission;
+    let assistantOutputSeen = false;
+    let aborted = false;
+    let fallbackStarted = false;
 
     const payloadData = createPayload(submission);
     let { payload } = payloadData;
@@ -104,6 +115,7 @@ export default function useSSE(
     });
 
     sse.addEventListener('attachment', (e: MessageEvent) => {
+      assistantOutputSeen = true;
       try {
         const data = JSON.parse(e.data);
         attachmentHandler({ data, submission: submission as EventSubmission });
@@ -116,6 +128,7 @@ export default function useSSE(
       const data = JSON.parse(e.data);
 
       if (data.final != null) {
+        assistantOutputSeen = true;
         clearAllDrafts(submission.conversation?.conversationId);
         try {
           finalHandler(data, submission as EventSubmission);
@@ -145,6 +158,7 @@ export default function useSSE(
       } else if (data.event === UsageEvents.ON_TOKEN_USAGE) {
         usageHandler(data.data, { ...submission, userMessage });
       } else if (data.event === ApprovalEvents.ON_PENDING_ACTION) {
+        assistantOutputSeen = true;
         const pendingAction = data.data as Agents.PendingAction;
         const messages = getMessages() ?? [];
         const index = findPendingActionMessageIndex(messages, pendingAction);
@@ -157,6 +171,7 @@ export default function useSSE(
           }
         }
       } else if (data.event != null) {
+        assistantOutputSeen = true;
         if (
           data.event === StepEvents.ON_MESSAGE_DELTA ||
           data.event === StepEvents.ON_REASONING_DELTA
@@ -170,6 +185,7 @@ export default function useSSE(
         /* synchronize messages to Assistants API as well as with real DB ID's */
         syncHandler(data, { ...submission, userMessage } as EventSubmission);
       } else if (data.type != null) {
+        assistantOutputSeen = true;
         const { text, index } = data;
         if (text != null && index !== textIndex) {
           textIndex = index;
@@ -187,6 +203,9 @@ export default function useSSE(
         };
 
         if (data.message != null) {
+          if (typeof text === 'string' && text.length > 0) {
+            assistantOutputSeen = true;
+          }
           /** Legacy non-agent streams (handleText) send cumulative text here,
            *  not via the content path — feed it to the live estimate too */
           tapContent(text, { ...submission, userMessage });
@@ -201,6 +220,7 @@ export default function useSSE(
     });
 
     sse.addEventListener('cancel', async () => {
+      aborted = true;
       const streamKey = (submission as TSubmission | null)?.['initialResponse']?.messageId;
       if (completed.has(streamKey)) {
         setIsSubmitting(false);
@@ -237,9 +257,13 @@ export default function useSSE(
       }
     });
 
-    sse.addEventListener('error', async (e: MessageEvent) => {
-      /* @ts-ignore */
-      if (e.responseCode === 401) {
+    sse.addEventListener('error', async (e: ErrorMessageEvent) => {
+      if (fallbackStarted) {
+        return;
+      }
+
+      const isAuthError = e.responseCode === 401;
+      if (isAuthError) {
         /* token expired, refresh and retry */
         try {
           const refreshResponse = await request.refreshToken();
@@ -274,13 +298,33 @@ export default function useSSE(
         setIsSubmitting(false);
       }
 
-      errorHandler({ data, submission: { ...submission, userMessage } as EventSubmission });
+      const eventSubmission = { ...submission, userMessage } as EventSubmission;
+      if (
+        !isAuthError &&
+        startFileFallback({
+          data,
+          submission: eventSubmission,
+          assistantOutputSeen,
+          aborted,
+          setSubmission,
+          setMessages,
+          showToast,
+          localize,
+        })
+      ) {
+        fallbackStarted = true;
+        sse.close();
+        return;
+      }
+
+      errorHandler({ data, submission: eventSubmission });
     });
 
     setIsSubmitting(true);
     sse.stream();
 
     return () => {
+      aborted = true;
       const isCancelled = sse.readyState <= 1;
       sse.close();
       if (isCancelled) {

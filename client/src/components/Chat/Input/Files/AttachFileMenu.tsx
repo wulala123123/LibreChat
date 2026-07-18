@@ -2,13 +2,6 @@ import React, { useRef, useState, useMemo, useCallback } from 'react';
 import { useRecoilState } from 'recoil';
 import * as Ariakit from '@ariakit/react';
 import {
-  FileSearch,
-  ImageUpIcon,
-  FileType2Icon,
-  FileImageIcon,
-  TerminalSquareIcon,
-} from 'lucide-react';
-import {
   FileUpload,
   TooltipAnchor,
   DropdownPopup,
@@ -16,9 +9,19 @@ import {
   SharePointIcon,
 } from '@librechat/client';
 import {
+  FileSearch,
+  ImageUpIcon,
+  FileUpIcon,
+  FileType2Icon,
+  FileImageIcon,
+  TerminalSquareIcon,
+} from 'lucide-react';
+import {
   Providers,
   EToolResources,
   EModelEndpoint,
+  mergeFileConfig,
+  supportedMimeTypes,
   getConfiguredMimeAccept,
   bedrockDocumentMimeTypes,
   defaultAgentCapabilities,
@@ -40,11 +43,11 @@ import {
 } from '~/hooks';
 import { useSharePointFileHandlingNoChatContext } from '~/hooks/Files/useSharePointFileHandling';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
+import { useGetFileConfig, useGetStartupConfig } from '~/data-provider';
 import { SharePointPickerDialog } from '~/components/SharePoint';
-import { useGetStartupConfig } from '~/data-provider';
+import { cn, AUTO_UPLOAD_RESOURCE } from '~/utils';
 import { ephemeralAgentByConvoId } from '~/store';
 import { MenuItemProps } from '~/common';
-import { cn } from '~/utils';
 
 type FileUploadType =
   | 'image'
@@ -57,7 +60,10 @@ type FileUploadType =
 const fileTypeCapabilities: Record<FileUploadType, MimeUploadCapability> = {
   image: { categories: ['image'] },
   document: { categories: ['document'] },
-  image_document: { categories: ['image', 'document'] },
+  image_document: {
+    categories: ['image', 'document'],
+    documentMimeTypes: ['application/pdf'],
+  },
   image_document_extended: {
     categories: ['image', 'document'],
     documentMimeTypes: bedrockDocumentMimeTypes,
@@ -67,6 +73,28 @@ const fileTypeCapabilities: Record<FileUploadType, MimeUploadCapability> = {
     categories: ['image', 'document', 'audio', 'video'],
     documentMimeTypes: ['application/pdf'],
   },
+};
+
+const defaultAccept: Record<FileUploadType, string> = {
+  image: 'image/*,.heif,.heic',
+  document: '.pdf,application/pdf',
+  image_document: 'image/*,.heif,.heic,.pdf,application/pdf',
+  image_document_extended: `image/*,.heif,.heic,${bedrockDocumentExtensions}`,
+  image_document_video_audio: 'image/*,.heif,.heic,.pdf,application/pdf,video/*,audio/*',
+};
+
+const mergeAcceptTokens = (...values: string[]): string => {
+  if (values.some((value) => value === '')) {
+    return '';
+  }
+  const tokens = new Set<string>();
+  values.forEach((value) =>
+    value
+      .split(',')
+      .filter(Boolean)
+      .forEach((token) => tokens.add(token)),
+  );
+  return Array.from(tokens).join(',');
 };
 
 interface AttachFileMenuProps {
@@ -105,21 +133,13 @@ const AttachFileMenu = ({
   const [ephemeralAgent, setEphemeralAgent] = useRecoilState(
     ephemeralAgentByConvoId(conversationId),
   );
-  const toolResourceRef = useRef<EToolResources | undefined>();
-  const { handleFileChange } = useFileHandlingNoChatContext(undefined, {
-    files,
-    setFiles,
-    setFilesLoading,
-    conversation,
-  });
-  const { handleSharePointFiles, isProcessing, downloadProgress } =
-    useSharePointFileHandlingNoChatContext(
-      { toolResource: toolResourceRef.current },
-      { files, setFiles, setFilesLoading, conversation },
-    );
-
+  const localToolResourceRef = useRef<EToolResources | typeof AUTO_UPLOAD_RESOURCE | undefined>();
+  const sharePointToolResourceRef = useRef<EToolResources | undefined>();
   const { agentsConfig } = useGetAgentsConfig();
   const { data: startupConfig } = useGetStartupConfig();
+  const { data: fileConfig = null } = useGetFileConfig({
+    select: (data) => mergeFileConfig(data),
+  });
   const sharePointEnabled = startupConfig?.sharePointFilePickerEnabled;
 
   const [isSharePointDialogOpen, setIsSharePointDialogOpen] = useState(false);
@@ -135,104 +155,112 @@ const AttachFileMenu = ({
     ephemeralAgent,
   );
 
-  const handleUploadClick = useCallback(
-    (fileType?: FileUploadType) => {
-      if (!inputRef.current) {
-        return;
+  let currentProvider = provider || endpoint;
+  if (currentProvider?.toLowerCase() === Providers.OPENROUTER) {
+    currentProvider = Providers.OPENROUTER;
+  }
+  const isAzureWithResponsesApi =
+    (currentProvider === EModelEndpoint.azureOpenAI ||
+      endpointType === EModelEndpoint.azureOpenAI) &&
+    useResponsesApi === true;
+
+  const resolveProviderFileType = (): FileUploadType => {
+    if (currentProvider === Providers.GOOGLE || currentProvider === Providers.OPENROUTER) {
+      return 'image_document_video_audio';
+    }
+    if (currentProvider === Providers.BEDROCK || endpointType === EModelEndpoint.bedrock) {
+      return 'image_document_extended';
+    }
+    if (
+      isDocumentSupportedProvider(endpointType) ||
+      isDocumentSupportedProvider(currentProvider) ||
+      isAzureWithResponsesApi
+    ) {
+      return 'image_document';
+    }
+    return 'image';
+  };
+
+  const getProviderAccept = useCallback(
+    (fileType: FileUploadType): string => {
+      const configuredMimeTypes = endpointFileConfig?.supportedMimeTypes;
+      const configuredAccept = getConfiguredMimeAccept(
+        configuredMimeTypes,
+        fileTypeCapabilities[fileType],
+      );
+      if (configuredAccept !== undefined) {
+        return configuredAccept;
       }
-      inputRef.current.value = '';
-      const configuredAccept =
-        fileType !== undefined
-          ? getConfiguredMimeAccept(
-              endpointFileConfig?.supportedMimeTypes,
-              fileTypeCapabilities[fileType],
-            )
-          : undefined;
-      if (configuredAccept != null) {
-        inputRef.current.accept = configuredAccept;
-      } else if (fileType === 'image') {
-        inputRef.current.accept = 'image/*,.heif,.heic';
-      } else if (fileType === 'document') {
-        inputRef.current.accept = '.pdf,application/pdf';
-      } else if (fileType === 'image_document') {
-        inputRef.current.accept = 'image/*,.heif,.heic,.pdf,application/pdf';
-      } else if (fileType === 'image_document_extended') {
-        inputRef.current.accept = `image/*,.heif,.heic,${bedrockDocumentExtensions}`;
-      } else if (fileType === 'image_document_video_audio') {
-        inputRef.current.accept = 'image/*,.heif,.heic,.pdf,application/pdf,video/*,audio/*';
-      } else {
-        inputRef.current.accept = '';
+      if (configuredMimeTypes == null || configuredMimeTypes === supportedMimeTypes) {
+        return defaultAccept[fileType];
       }
-      inputRef.current.click();
-      inputRef.current.accept = '';
+      return '';
     },
     [endpointFileConfig?.supportedMimeTypes],
   );
 
+  const providerFileType = resolveProviderFileType();
+  const providerAccept = getProviderAccept(providerFileType);
+  const contextTypes = [
+    ...(fileConfig?.text?.supportedMimeTypes ?? []),
+    ...(fileConfig?.ocr?.supportedMimeTypes ?? []),
+    ...(fileConfig?.stt?.supportedMimeTypes ?? []),
+  ];
+  const hasContextMimeTypes = contextTypes.length > 0;
+  const contextAccept =
+    capabilities.contextEnabled && hasContextMimeTypes
+      ? getConfiguredMimeAccept(contextTypes, { categories: ['image', 'document', 'audio'] })
+      : undefined;
+  const autoAccept =
+    capabilities.contextEnabled && hasContextMimeTypes
+      ? mergeAcceptTokens(providerAccept, contextAccept ?? '')
+      : providerAccept;
+
+  const { handleFileChange } = useFileHandlingNoChatContext(
+    {
+      autoRouteContext: {
+        provider: provider || endpoint,
+        endpointType,
+        endpointSupportedMimeTypes: endpointFileConfig?.supportedMimeTypes,
+        useResponsesApi,
+        contextEnabled: capabilities.contextEnabled,
+      },
+      endpointFileConfigOverride: endpointFileConfig,
+    },
+    { files, setFiles, setFilesLoading, conversation },
+  );
+  const { handleSharePointFiles, isProcessing, downloadProgress } =
+    useSharePointFileHandlingNoChatContext(
+      { toolResource: sharePointToolResourceRef.current },
+      { files, setFiles, setFilesLoading, conversation },
+    );
+
+  const handleUploadClick = useCallback(
+    (fileType?: FileUploadType, acceptOverride?: string) => {
+      if (!inputRef.current) {
+        return;
+      }
+      inputRef.current.value = '';
+      inputRef.current.accept = acceptOverride ?? (fileType ? getProviderAccept(fileType) : '');
+      inputRef.current.click();
+      inputRef.current.accept = '';
+    },
+    [getProviderAccept],
+  );
+
   const dropdownItems = useMemo(() => {
-    const setToolResource = (value: EToolResources | undefined) => {
-      toolResourceRef.current = value;
+    const setLocalToolResource = (value: EToolResources) => {
+      localToolResourceRef.current = value;
+    };
+    const setSharePointToolResource = (value: EToolResources | undefined) => {
+      sharePointToolResourceRef.current = value;
     };
 
-    const createMenuItems = (onAction: (fileType?: FileUploadType) => void) => {
+    const createExplicitToolItems = (
+      onAction: (fileType?: FileUploadType) => void,
+      setToolResource: (value: EToolResources) => void,
+    ): MenuItemProps[] => {
       const items: MenuItemProps[] = [];
-
-      let currentProvider = provider || endpoint;
-
-      // This will be removed in a future PR to formally normalize Providers comparisons to be case insensitive
-      if (currentProvider?.toLowerCase() === Providers.OPENROUTER) {
-        currentProvider = Providers.OPENROUTER;
-      }
-
-      const isAzureWithResponsesApi =
-        (currentProvider === EModelEndpoint.azureOpenAI ||
-          endpointType === EModelEndpoint.azureOpenAI) &&
-        useResponsesApi === true;
-
-      if (
-        isDocumentSupportedProvider(endpointType) ||
-        isDocumentSupportedProvider(currentProvider) ||
-        isAzureWithResponsesApi
-      ) {
-        items.push({
-          label: localize('com_ui_upload_provider'),
-          onClick: () => {
-            setToolResource(undefined);
-            let fileType: Exclude<FileUploadType, 'image' | 'document'> = 'image_document';
-            if (currentProvider === Providers.GOOGLE || currentProvider === Providers.OPENROUTER) {
-              fileType = 'image_document_video_audio';
-            } else if (
-              currentProvider === Providers.BEDROCK ||
-              endpointType === EModelEndpoint.bedrock
-            ) {
-              fileType = 'image_document_extended';
-            }
-            onAction(fileType);
-          },
-          icon: <FileImageIcon className="icon-md" />,
-        });
-      } else {
-        items.push({
-          label: localize('com_ui_upload_image_input'),
-          onClick: () => {
-            setToolResource(undefined);
-            onAction('image');
-          },
-          icon: <ImageUpIcon className="icon-md" />,
-        });
-      }
-
-      if (capabilities.contextEnabled) {
-        items.push({
-          label: localize('com_ui_upload_ocr_text'),
-          onClick: () => {
-            setToolResource(EToolResources.context);
-            onAction();
-          },
-          icon: <FileType2Icon className="icon-md" />,
-        });
-      }
-
       if (capabilities.fileSearchEnabled && fileSearchAllowedByAgent) {
         items.push({
           label: localize('com_ui_upload_file_search'),
@@ -247,7 +275,6 @@ const AttachFileMenu = ({
           icon: <FileSearch className="icon-md" />,
         });
       }
-
       if (capabilities.codeEnabled && codeAllowedByAgent) {
         items.push({
           label: localize('com_ui_upload_code_environment'),
@@ -262,11 +289,61 @@ const AttachFileMenu = ({
           icon: <TerminalSquareIcon className="icon-md" />,
         });
       }
-
       return items;
     };
 
-    const localItems = createMenuItems(handleUploadClick);
+    const createMenuItems = (onAction: (fileType?: FileUploadType) => void) => {
+      const items: MenuItemProps[] = [];
+
+      if (
+        isDocumentSupportedProvider(endpointType) ||
+        isDocumentSupportedProvider(currentProvider) ||
+        isAzureWithResponsesApi
+      ) {
+        items.push({
+          label: localize('com_ui_upload_provider'),
+          onClick: () => {
+            setSharePointToolResource(undefined);
+            onAction(providerFileType);
+          },
+          icon: <FileImageIcon className="icon-md" />,
+        });
+      } else {
+        items.push({
+          label: localize('com_ui_upload_image_input'),
+          onClick: () => {
+            setSharePointToolResource(undefined);
+            onAction('image');
+          },
+          icon: <ImageUpIcon className="icon-md" />,
+        });
+      }
+
+      if (capabilities.contextEnabled) {
+        items.push({
+          label: localize('com_ui_upload_ocr_text'),
+          onClick: () => {
+            setSharePointToolResource(EToolResources.context);
+            onAction();
+          },
+          icon: <FileType2Icon className="icon-md" />,
+        });
+      }
+
+      return [...items, ...createExplicitToolItems(onAction, setSharePointToolResource)];
+    };
+
+    const localItems: MenuItemProps[] = [
+      {
+        label: localize('com_ui_upload_files'),
+        onClick: () => {
+          localToolResourceRef.current = AUTO_UPLOAD_RESOURCE;
+          handleUploadClick(providerFileType, autoAccept);
+        },
+        icon: <FileUpIcon className="icon-md" />,
+      },
+      ...createExplicitToolItems(handleUploadClick, setLocalToolResource),
+    ];
 
     if (sharePointEnabled) {
       const sharePointItems = createMenuItems(() => {
@@ -285,17 +362,18 @@ const AttachFileMenu = ({
     return localItems;
   }, [
     localize,
-    endpoint,
-    provider,
     endpointType,
     capabilities,
-    useResponsesApi,
     handleUploadClick,
     setEphemeralAgent,
     sharePointEnabled,
     codeAllowedByAgent,
     fileSearchAllowedByAgent,
     setIsSharePointDialogOpen,
+    currentProvider,
+    isAzureWithResponsesApi,
+    providerFileType,
+    autoAccept,
   ]);
 
   const menuTrigger = (
@@ -335,8 +413,8 @@ const AttachFileMenu = ({
       <FileUpload
         ref={inputRef}
         handleFileChange={(e) => {
-          handleFileChange(e, toolResourceRef.current);
-          toolResourceRef.current = undefined;
+          handleFileChange(e, localToolResourceRef.current);
+          localToolResourceRef.current = undefined;
         }}
       >
         <DropdownPopup

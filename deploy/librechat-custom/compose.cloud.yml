@@ -1,0 +1,23 @@
+services:
+  api:
+    image: librechat-custom:v0.8.7-4
+    ports: !override
+      - '127.0.0.1:3080:3080'
+    volumes:
+      - type: bind
+        source: ./librechat.yaml
+        target: /app/librechat.yaml
+    networks:
+      - default
+      - proxy
+
+  admin-panel:
+    ports: !override
+      - '127.0.0.1:3000:3000'
+    networks:
+      - default
+      - proxy
+
+networks:
+  proxy:
+    external: true

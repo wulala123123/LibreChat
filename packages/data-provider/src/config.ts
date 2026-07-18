@@ -7,6 +7,7 @@ import {
   isAgentsEndpoint,
   eReasoningParameterFormatSchema,
   eReasoningResponseKeySchema,
+  eReasoningSummarySchema,
 } from './schemas';
 import { ComponentTypes, SettingTypes, OptionTypes } from './generate';
 import { specsConfigSchema, TSpecsConfig } from './models';
@@ -72,6 +73,10 @@ export const excludedKeys = new Set([
 export enum SettingsViews {
   default = 'default',
   advanced = 'advanced',
+}
+
+export enum FileInputMode {
+  TEXT_FALLBACK = 'text_fallback',
 }
 
 /** Validates any FileSources value — use for file metadata, DB records, and upload routing. */
@@ -618,6 +623,13 @@ export const baseEndpointSchema = z.object({
 });
 
 export type TBaseEndpoint = z.infer<typeof baseEndpointSchema>;
+
+export const openAIEndpointSchema = baseEndpointSchema.extend({
+  defaultWebSearch: z.boolean().optional(),
+  defaultReasoningSummary: eReasoningSummarySchema.optional(),
+});
+
+export type TOpenAIEndpoint = z.infer<typeof openAIEndpointSchema>;
 
 export const bedrockGuardrailConfigSchema = z.object({
   guardrailIdentifier: z.string(),
@@ -1912,7 +1924,7 @@ export const configSchema = z.object({
     .object({
       allowedAddresses: allowedAddressesSchema,
       all: baseEndpointSchema.omit({ baseURL: true }).optional(),
-      [EModelEndpoint.openAI]: baseEndpointSchema.optional(),
+      [EModelEndpoint.openAI]: openAIEndpointSchema.optional(),
       [EModelEndpoint.google]: baseEndpointSchema.optional(),
       [EModelEndpoint.anthropic]: anthropicEndpointSchema.optional(),
       [EModelEndpoint.azureOpenAI]: azureEndpointSchema.optional(),
@@ -2502,6 +2514,8 @@ export enum ErrorTypes {
    * Invalid request error, API rejected request
    */
   INVALID_REQUEST = 'invalid_request_error',
+  /** Provider rejected native file input. */
+  FILE_INPUT_UNSUPPORTED = 'FILE_INPUT_UNSUPPORTED',
   /**
    * Invalid action request error, likely not on list of allowed domains
    */
