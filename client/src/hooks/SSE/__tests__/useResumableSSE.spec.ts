@@ -158,6 +158,7 @@ const mockStepHandler = jest.fn();
 const mockTitleHandler = jest.fn();
 const mockSetIsSubmitting = jest.fn();
 const mockClearStepMaps = jest.fn();
+const mockContentHandler = jest.fn();
 
 jest.mock('~/hooks/SSE/useEventHandlers', () => {
   const actual = jest.requireActual('~/hooks/SSE/useEventHandlers');
@@ -171,7 +172,7 @@ jest.mock('~/hooks/SSE/useEventHandlers', () => {
       attachmentHandler: jest.fn(),
       stepHandler: mockStepHandler,
       titleHandler: mockTitleHandler,
-      contentHandler: jest.fn(),
+      contentHandler: mockContentHandler,
       resetContentHandler: jest.fn(),
       syncStepMessage: jest.fn(),
       clearStepMaps: mockClearStepMaps,
@@ -285,6 +286,14 @@ const advanceRetryTimer = async (ms: number) => {
   await flushMicrotasks();
 };
 
+const createDeferred = <T>() => {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+};
+
 describe('useResumableSSE', () => {
   beforeEach(() => {
     mockSSEInstances.length = 0;
@@ -295,6 +304,7 @@ describe('useResumableSSE', () => {
     mockStepHandler.mockClear();
     mockTitleHandler.mockClear();
     mockClearStepMaps.mockClear();
+    mockContentHandler.mockClear();
     mockSetIsSubmitting.mockClear();
     mockSetQueryData.mockClear();
     mockGetQueryData.mockClear();
@@ -316,6 +326,7 @@ describe('useResumableSSE', () => {
     (request.post as jest.Mock).mockResolvedValue({ streamId: 'stream-123' });
     (request.refreshToken as jest.Mock).mockReset();
     (request.refreshToken as jest.Mock).mockRejectedValue(new Error('refresh failed'));
+    (request.dispatchTokenUpdatedEvent as jest.Mock).mockClear();
   });
 
   afterEach(() => {
@@ -1999,6 +2010,31 @@ describe('useResumableSSE', () => {
       unmount();
     });
 
+    it('ignores a final event from the retired stream after fallback starts', async () => {
+      const submission = buildSubmission();
+      const chatHelpers = buildChatHelpers();
+      const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
+      const sse = getLastSSE();
+
+      await act(async () => {
+        sse._emit('error', fileInputUnsupportedEvent());
+      });
+      const clearStepCalls = mockClearStepMaps.mock.calls.length;
+
+      await act(async () => {
+        sse._emit('message', { data: JSON.stringify({ final: true }) });
+      });
+
+      expect(mockSetSubmission).toHaveBeenCalledTimes(1);
+      expect(mockShowToast).toHaveBeenCalledTimes(1);
+      expect(mockFinalHandler).not.toHaveBeenCalled();
+      expect(mockSetRunEnd).not.toHaveBeenCalled();
+      expect(mockConvertSteersToQueued).not.toHaveBeenCalled();
+      expect(mockClearStepMaps).toHaveBeenCalledTimes(clearStepCalls);
+      unmount();
+    });
+
     it.each([
       ['attachment', { event: 'attachment', data: { file_id: 'file-1' } }],
       [
@@ -2180,6 +2216,161 @@ describe('useResumableSSE', () => {
       expect(mockErrorHandler).not.toHaveBeenCalled();
       expect(mockSetRunEnd).not.toHaveBeenCalled();
       expect(mockConvertSteersToQueued).not.toHaveBeenCalled();
+    });
+
+    it('ignores old content after a new submission starts', async () => {
+      const firstSubmission = buildSubmission();
+      const chatHelpers = buildChatHelpers();
+      const { rerender, unmount } = renderHook(
+        ({ currentSubmission }) => useResumableSSE(currentSubmission, chatHelpers),
+        { initialProps: { currentSubmission: firstSubmission } },
+      );
+      await flushMicrotasks();
+      const oldSSE = getLastSSE();
+
+      const secondSubmission = buildSubmission({
+        userMessage: { ...firstSubmission.userMessage, messageId: 'msg-2' },
+        initialResponse: { ...firstSubmission.initialResponse, messageId: 'resp-2' },
+      });
+      rerender({ currentSubmission: secondSubmission });
+      await flushMicrotasks();
+      const currentSSE = getLastSSE();
+      expect(currentSSE).not.toBe(oldSSE);
+      mockContentHandler.mockClear();
+
+      await act(async () => {
+        oldSSE._emit('message', {
+          data: JSON.stringify({ type: 'text', text: 'stale answer', index: 0 }),
+        });
+      });
+      expect(mockContentHandler).not.toHaveBeenCalled();
+
+      await act(async () => {
+        currentSSE._emit('error', fileInputUnsupportedEvent());
+      });
+      expect(mockSetSubmission).toHaveBeenCalledWith(
+        expect.objectContaining({ fileInputMode: FileInputMode.TEXT_FALLBACK }),
+      );
+      expect(mockShowToast).toHaveBeenCalledTimes(1);
+      expect(mockErrorHandler).not.toHaveBeenCalled();
+      unmount();
+    });
+
+    it('ignores delayed open and abort callbacks from an old subscription', async () => {
+      const firstSubmission = buildSubmission();
+      const chatHelpers = buildChatHelpers();
+      const { rerender, unmount } = renderHook(
+        ({ currentSubmission }) => useResumableSSE(currentSubmission, chatHelpers),
+        { initialProps: { currentSubmission: firstSubmission } },
+      );
+      await flushMicrotasks();
+      const oldSSE = getLastSSE();
+
+      const secondSubmission = buildSubmission({
+        userMessage: { ...firstSubmission.userMessage, messageId: 'msg-2' },
+        initialResponse: { ...firstSubmission.initialResponse, messageId: 'resp-2' },
+      });
+      rerender({ currentSubmission: secondSubmission });
+      await flushMicrotasks();
+      expect(getLastSSE()).not.toBe(oldSSE);
+      mockSetAbortScroll.mockClear();
+      mockSetIsSubmitting.mockClear();
+      mockSetShowStopButton.mockClear();
+
+      await act(async () => {
+        oldSSE._emit('open');
+        oldSSE._emit('abort');
+      });
+
+      expect(mockSetAbortScroll).not.toHaveBeenCalled();
+      expect(mockSetIsSubmitting).not.toHaveBeenCalled();
+      expect(mockSetShowStopButton).not.toHaveBeenCalled();
+      unmount();
+    });
+
+    it('does not restream after cleanup while a 401 refresh is pending', async () => {
+      const refresh = createDeferred<{ token: string }>();
+      (request.refreshToken as jest.Mock).mockReturnValueOnce(refresh.promise);
+      const submission = buildSubmission();
+      const chatHelpers = buildChatHelpers();
+      const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
+      const sse = getLastSSE();
+
+      await act(async () => {
+        sse._emit('error', { responseCode: 401 });
+        await Promise.resolve();
+      });
+      unmount();
+      mockSetSubmission.mockClear();
+      mockErrorHandler.mockClear();
+      mockSetRunEnd.mockClear();
+      (request.dispatchTokenUpdatedEvent as jest.Mock).mockClear();
+
+      await act(async () => {
+        refresh.resolve({ token: 'refreshed-token' });
+        await refresh.promise;
+        await Promise.resolve();
+      });
+
+      expect(sse.stream).toHaveBeenCalledTimes(1);
+      expect(request.dispatchTokenUpdatedEvent).not.toHaveBeenCalled();
+      expect(mockSetSubmission).not.toHaveBeenCalled();
+      expect(mockErrorHandler).not.toHaveBeenCalled();
+      expect(mockSetRunEnd).not.toHaveBeenCalled();
+    });
+
+    it('does not restream after fallback wins a pending 401 refresh race', async () => {
+      const refresh = createDeferred<{ token: string }>();
+      (request.refreshToken as jest.Mock).mockReturnValueOnce(refresh.promise);
+      const submission = buildSubmission();
+      const chatHelpers = buildChatHelpers();
+      const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
+      const sse = getLastSSE();
+
+      await act(async () => {
+        sse._emit('error', { responseCode: 401 });
+        await Promise.resolve();
+        sse._emit('error', fileInputUnsupportedEvent());
+      });
+      expect(mockSetSubmission).toHaveBeenCalledTimes(1);
+      expect(mockShowToast).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        refresh.resolve({ token: 'refreshed-token' });
+        await refresh.promise;
+        await Promise.resolve();
+      });
+
+      expect(sse.stream).toHaveBeenCalledTimes(1);
+      expect(request.dispatchTokenUpdatedEvent).not.toHaveBeenCalled();
+      expect(mockSetSubmission).toHaveBeenCalledTimes(1);
+      expect(mockShowToast).toHaveBeenCalledTimes(1);
+      expect(mockErrorHandler).not.toHaveBeenCalled();
+      expect(mockSetRunEnd).not.toHaveBeenCalled();
+      unmount();
+    });
+
+    it('restreams the current subscription after a successful 401 refresh', async () => {
+      (request.refreshToken as jest.Mock).mockResolvedValueOnce({ token: 'refreshed-token' });
+      const submission = buildSubmission();
+      const chatHelpers = buildChatHelpers();
+      const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
+      const sse = getLastSSE();
+
+      await act(async () => {
+        sse._emit('error', { responseCode: 401 });
+        await Promise.resolve();
+      });
+      await flushMicrotasks();
+
+      expect(sse.headers).toEqual({ Authorization: 'Bearer refreshed-token' });
+      expect(request.dispatchTokenUpdatedEvent).toHaveBeenCalledWith('refreshed-token');
+      expect(sse.stream).toHaveBeenCalledTimes(2);
+      expect(mockErrorHandler).not.toHaveBeenCalled();
+      unmount();
     });
 
     it.each([

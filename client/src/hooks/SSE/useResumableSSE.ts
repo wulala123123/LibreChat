@@ -678,6 +678,11 @@ export default function useResumableSSE(
       const markStreamAborted = () => {
         streamAborted = true;
       };
+      const isCurrentSubscription = () =>
+        markCurrentSubscriptionAbortedRef.current === markStreamAborted &&
+        !streamAborted &&
+        !fallbackStarted &&
+        !finalReceived;
       markCurrentSubscriptionAbortedRef.current = markStreamAborted;
       const preCreatedStepEvents: Array<Parameters<typeof stepHandler>[0]> = [];
       const replayPreCreatedStepEvents = () => {
@@ -788,6 +793,9 @@ export default function useResumableSSE(
       sseRef.current = sse;
 
       sse.addEventListener('open', () => {
+        if (!isCurrentSubscription()) {
+          return;
+        }
         logger.log('ResumableSSE', 'Stream connected');
         setAbortScroll(false);
         // Restore UI state on successful connection (including reconnection)
@@ -797,6 +805,9 @@ export default function useResumableSSE(
       });
 
       sse.addEventListener('message', (e: MessageEvent) => {
+        if (!isCurrentSubscription()) {
+          return;
+        }
         try {
           const data = JSON.parse(e.data);
 
@@ -1235,7 +1246,7 @@ export default function useResumableSSE(
           return;
         }
 
-        if (fallbackStarted || streamAborted) {
+        if (!isCurrentSubscription()) {
           return;
         }
 
@@ -1305,6 +1316,9 @@ export default function useResumableSSE(
         if (responseCode === 401) {
           try {
             const refreshResponse = await request.refreshToken();
+            if (!isCurrentSubscription()) {
+              return;
+            }
             const newToken = refreshResponse?.token ?? '';
             if (!newToken) {
               throw new Error('Token refresh failed.');
@@ -1316,6 +1330,9 @@ export default function useResumableSSE(
             sse.stream();
             return;
           } catch (error) {
+            if (!isCurrentSubscription()) {
+              return;
+            }
             logger.log('ResumableSSE', 'Token refresh failed:', error);
           }
         }
@@ -1482,7 +1499,14 @@ export default function useResumableSSE(
        * Only reset state if we're NOT in a reconnection cycle.
        */
       sse.addEventListener('abort', () => {
+        const shouldHandleAbort = isCurrentSubscription();
         markStreamAborted();
+        if (markCurrentSubscriptionAbortedRef.current === markStreamAborted) {
+          markCurrentSubscriptionAbortedRef.current = null;
+        }
+        if (!shouldHandleAbort) {
+          return;
+        }
         // If we're in a reconnection cycle, don't reset state
         // (error handler will set up the reconnect timeout)
         if (reconnectAttemptRef.current > 0) {
