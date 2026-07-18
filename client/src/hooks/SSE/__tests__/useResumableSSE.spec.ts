@@ -2419,6 +2419,52 @@ describe('useResumableSSE', () => {
       unmount();
     });
 
+    it('resets live usage once when cleanup interrupts reconnect backoff', async () => {
+      jest.useFakeTimers();
+      const submission = buildSubmission({
+        conversation: {},
+        userMessage: {
+          messageId: 'msg-1',
+          conversationId: null,
+          text: 'Hello',
+          isCreatedByUser: true,
+          sender: 'User',
+          parentMessageId: Constants.NO_PARENT,
+        },
+        initialResponse: {
+          messageId: 'resp-1',
+          conversationId: null,
+          text: '',
+          isCreatedByUser: false,
+          sender: 'Assistant',
+        },
+      });
+      const chatHelpers = buildChatHelpers();
+      const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
+      const sse = getLastSSE();
+      mockResetLive.mockClear();
+
+      await act(async () => {
+        sse._emit('error', { responseCode: 0 });
+        sse._emit('abort');
+      });
+      expect(mockResetLive).not.toHaveBeenCalled();
+
+      unmount();
+      expect(mockResetLive).toHaveBeenCalledTimes(1);
+      expect(mockResetLive).toHaveBeenCalledWith(
+        expect.objectContaining({
+          conversation: expect.objectContaining({ conversationId: 'stream-123' }),
+          userMessage: expect.objectContaining({ conversationId: 'stream-123' }),
+        }),
+      );
+
+      await advanceRetryTimer(1000);
+      expect(mockSSEInstances).toHaveLength(1);
+      expect(mockResetLive).toHaveBeenCalledTimes(1);
+    });
+
     it('resets live usage once for an explicit current abort', async () => {
       const submission = buildSubmission();
       const chatHelpers = buildChatHelpers();

@@ -684,11 +684,11 @@ export default function useResumableSSE(
         liveUsageReset = true;
       };
       const markStreamAborted = (resetUsage = false) => {
-        if (streamAborted) {
-          return;
-        }
         if (resetUsage && !finalReceived && !fallbackStarted) {
           resetLiveUsage();
+        }
+        if (streamAborted) {
+          return;
         }
         streamAborted = true;
       };
@@ -1482,6 +1482,9 @@ export default function useResumableSSE(
           /** Terminal: clear the in-flight live estimate like the other
            *  stop-reconnecting paths so the gauge doesn't show stale tokens */
           resetLiveUsage();
+          if (markCurrentSubscriptionAbortedRef.current === markStreamAborted) {
+            markCurrentSubscriptionAbortedRef.current = null;
+          }
           // Optimistically remove from active jobs on max retries
           removeActiveJob(currentStreamId);
           if (
@@ -1513,9 +1516,10 @@ export default function useResumableSSE(
        * Only reset state if we're NOT in a reconnection cycle.
        */
       sse.addEventListener('abort', () => {
+        const isReconnecting = reconnectAttemptRef.current > 0;
         const shouldHandleAbort = isCurrentSubscription();
         markStreamAborted();
-        if (markCurrentSubscriptionAbortedRef.current === markStreamAborted) {
+        if (!isReconnecting && markCurrentSubscriptionAbortedRef.current === markStreamAborted) {
           markCurrentSubscriptionAbortedRef.current = null;
         }
         if (!shouldHandleAbort) {
@@ -1523,7 +1527,7 @@ export default function useResumableSSE(
         }
         // If we're in a reconnection cycle, don't reset state
         // (error handler will set up the reconnect timeout)
-        if (reconnectAttemptRef.current > 0) {
+        if (isReconnecting) {
           logger.log('ResumableSSE', 'Stream closed for reconnect - preserving state');
           return;
         }
