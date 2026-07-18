@@ -183,6 +183,29 @@ jest.mock('~/hooks/SSE/useEventHandlers', () => {
   };
 });
 
+const mockContextHandler = jest.fn();
+const mockUsageHandler = jest.fn();
+const mockTapStream = jest.fn();
+const mockTapContent = jest.fn();
+const mockFinalizeUsage = jest.fn();
+const mockResetLive = jest.fn();
+const mockBackfillUsage = jest.fn();
+const mockSeedLive = jest.fn();
+
+jest.mock('~/hooks/SSE/useUsageHandler', () => ({
+  __esModule: true,
+  default: () => ({
+    contextHandler: mockContextHandler,
+    usageHandler: mockUsageHandler,
+    tapStream: mockTapStream,
+    tapContent: mockTapContent,
+    finalizeUsage: mockFinalizeUsage,
+    resetLive: mockResetLive,
+    backfillUsage: mockBackfillUsage,
+    seedLive: mockSeedLive,
+  }),
+}));
+
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {
@@ -305,6 +328,14 @@ describe('useResumableSSE', () => {
     mockTitleHandler.mockClear();
     mockClearStepMaps.mockClear();
     mockContentHandler.mockClear();
+    mockContextHandler.mockClear();
+    mockUsageHandler.mockClear();
+    mockTapStream.mockClear();
+    mockTapContent.mockClear();
+    mockFinalizeUsage.mockClear();
+    mockResetLive.mockClear();
+    mockBackfillUsage.mockClear();
+    mockSeedLive.mockClear();
     mockSetIsSubmitting.mockClear();
     mockSetQueryData.mockClear();
     mockGetQueryData.mockClear();
@@ -2286,6 +2317,121 @@ describe('useResumableSSE', () => {
       expect(mockSetIsSubmitting).not.toHaveBeenCalled();
       expect(mockSetShowStopButton).not.toHaveBeenCalled();
       unmount();
+    });
+
+    it('resets live usage once with the hydrated attempt before rerender starts the next one', async () => {
+      const firstSubmission = buildSubmission({
+        conversation: {},
+        userMessage: {
+          messageId: 'msg-1',
+          conversationId: null,
+          text: 'Hello',
+          isCreatedByUser: true,
+          sender: 'User',
+          parentMessageId: Constants.NO_PARENT,
+        },
+        initialResponse: {
+          messageId: 'resp-1',
+          conversationId: null,
+          text: '',
+          isCreatedByUser: false,
+          sender: 'Assistant',
+        },
+      });
+      const chatHelpers = buildChatHelpers();
+      const { rerender, unmount } = renderHook(
+        ({ currentSubmission }) => useResumableSSE(currentSubmission, chatHelpers),
+        { initialProps: { currentSubmission: firstSubmission } },
+      );
+      await flushMicrotasks();
+      expect(getLastSSE()).toBeDefined();
+      mockResetLive.mockClear();
+
+      const secondSubmission = buildSubmission({
+        userMessage: { ...firstSubmission.userMessage, messageId: 'msg-2' },
+        initialResponse: { ...firstSubmission.initialResponse, messageId: 'resp-2' },
+      });
+      rerender({ currentSubmission: secondSubmission });
+      await flushMicrotasks();
+
+      expect(mockResetLive).toHaveBeenCalledTimes(1);
+      expect(mockResetLive).toHaveBeenCalledWith(
+        expect.objectContaining({
+          conversation: expect.objectContaining({ conversationId: 'stream-123' }),
+          userMessage: expect.objectContaining({
+            messageId: 'msg-1',
+            conversationId: 'stream-123',
+          }),
+        }),
+      );
+      expect(mockResetLive.mock.invocationCallOrder[0]).toBeLessThan(
+        (request.post as jest.Mock).mock.invocationCallOrder[1],
+      );
+      unmount();
+    });
+
+    it('does not double-reset fallback usage during cleanup', async () => {
+      const submission = buildSubmission();
+      const chatHelpers = buildChatHelpers();
+      const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
+      const sse = getLastSSE();
+
+      await act(async () => {
+        sse._emit('error', fileInputUnsupportedEvent());
+      });
+      expect(mockResetLive).toHaveBeenCalledTimes(1);
+      unmount();
+      expect(mockResetLive).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not reset finalized usage during cleanup', async () => {
+      const submission = buildSubmission();
+      const chatHelpers = buildChatHelpers();
+      const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
+      const sse = getLastSSE();
+
+      await act(async () => {
+        sse._emit('message', { data: JSON.stringify({ final: true }) });
+      });
+      expect(mockFinalizeUsage).toHaveBeenCalledTimes(1);
+      expect(mockResetLive).not.toHaveBeenCalled();
+      unmount();
+      expect(mockResetLive).not.toHaveBeenCalled();
+    });
+
+    it('preserves live usage while reconnecting', async () => {
+      jest.useFakeTimers();
+      const submission = buildSubmission();
+      const chatHelpers = buildChatHelpers();
+      const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
+      const firstSSE = getLastSSE();
+
+      await act(async () => {
+        firstSSE._emit('error', { responseCode: 0 });
+      });
+      expect(mockResetLive).not.toHaveBeenCalled();
+      await advanceRetryTimer(1000);
+      expect(getLastSSE()).not.toBe(firstSSE);
+      expect(mockResetLive).not.toHaveBeenCalled();
+      unmount();
+    });
+
+    it('resets live usage once for an explicit current abort', async () => {
+      const submission = buildSubmission();
+      const chatHelpers = buildChatHelpers();
+      const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
+      const sse = getLastSSE();
+
+      await act(async () => {
+        sse._emit('abort');
+      });
+      expect(mockResetLive).toHaveBeenCalledTimes(1);
+      unmount();
+      expect(mockResetLive).toHaveBeenCalledTimes(1);
     });
 
     it('does not restream after cleanup while a 401 refresh is pending', async () => {

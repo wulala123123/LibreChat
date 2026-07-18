@@ -537,7 +537,7 @@ export default function useResumableSSE(
 
   const sseRef = useRef<SSE | null>(null);
   const assistantOutputSeenRef = useRef(false);
-  const markCurrentSubscriptionAbortedRef = useRef<(() => void) | null>(null);
+  const markCurrentSubscriptionAbortedRef = useRef<((resetUsage?: boolean) => void) | null>(null);
   const reconnectAttemptRef = useRef(0);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const submissionRef = useRef<TSubmission | null>(null);
@@ -675,7 +675,21 @@ export default function useResumableSSE(
       let finalReceived = false;
       let streamAborted = false;
       let fallbackStarted = false;
-      const markStreamAborted = () => {
+      let liveUsageReset = false;
+      const resetLiveUsage = () => {
+        if (liveUsageReset) {
+          return;
+        }
+        resetLive({ ...currentSubmission, userMessage });
+        liveUsageReset = true;
+      };
+      const markStreamAborted = (resetUsage = false) => {
+        if (streamAborted) {
+          return;
+        }
+        if (resetUsage && !finalReceived && !fallbackStarted) {
+          resetLiveUsage();
+        }
         streamAborted = true;
       };
       const isCurrentSubscription = () =>
@@ -1263,7 +1277,7 @@ export default function useResumableSSE(
           removeActiveJob(currentStreamId);
           /** Terminal: drop any in-flight live estimate so the gauge doesn't
            *  keep counting stale streamed output after the stream ends */
-          resetLive({ ...currentSubmission, userMessage });
+          resetLiveUsage();
           clearAllDrafts(convoId);
           if (optimisticStreamIdsRef.current.has(currentStreamId)) {
             clearAllDrafts(Constants.NEW_CONVO);
@@ -1348,7 +1362,7 @@ export default function useResumableSSE(
           logger.log('ResumableSSE', 'Server-sent error event received:', e.data);
           sse.close();
           removeActiveJob(currentStreamId);
-          resetLive({ ...currentSubmission, userMessage });
+          resetLiveUsage();
           if (
             !createdStreamIdsRef.current.has(currentStreamId) &&
             optimisticStreamIdsRef.current.has(currentStreamId)
@@ -1467,7 +1481,7 @@ export default function useResumableSSE(
           errorHandler({ data: undefined, submission: currentSubmission as EventSubmission });
           /** Terminal: clear the in-flight live estimate like the other
            *  stop-reconnecting paths so the gauge doesn't show stale tokens */
-          resetLive({ ...currentSubmission, userMessage });
+          resetLiveUsage();
           // Optimistically remove from active jobs on max retries
           removeActiveJob(currentStreamId);
           if (
@@ -1528,7 +1542,7 @@ export default function useResumableSSE(
          *  while generating): discard the in-flight pending usage so it can't
          *  merge into the next response in this conversation. On a resume the
          *  collected usage is re-folded via backfillUsage, so nothing is lost. */
-        resetLive({ ...currentSubmission, userMessage });
+        resetLiveUsage();
       });
 
       // Start the SSE connection
@@ -1727,7 +1741,7 @@ export default function useResumableSSE(
   useEffect(() => {
     if (!submission || Object.keys(submission).length === 0) {
       logger.log('ResumableSSE', 'No submission, cleaning up');
-      markCurrentSubscriptionAbortedRef.current?.();
+      markCurrentSubscriptionAbortedRef.current?.(true);
       markCurrentSubscriptionAbortedRef.current = null;
       // Clear reconnect timeout if submission is cleared
       if (reconnectTimeoutRef.current) {
@@ -1811,7 +1825,7 @@ export default function useResumableSSE(
 
     return () => {
       logger.log('ResumableSSE', 'Cleanup - closing SSE, resetting UI state');
-      markCurrentSubscriptionAbortedRef.current?.();
+      markCurrentSubscriptionAbortedRef.current?.(true);
       markCurrentSubscriptionAbortedRef.current = null;
       startController.abort();
       // Cleanup on unmount/navigation - close connection but DO NOT abort backend
