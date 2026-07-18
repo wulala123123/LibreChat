@@ -71,6 +71,7 @@ const MAX_RETRIES = 5;
 const START_GENERATION_NETWORK_RETRIES = 3;
 const START_GENERATION_READINESS_TIMEOUT_MS = 120000;
 const SERVER_NOT_READY_CODE = 'SERVER_NOT_READY';
+const FILE_FALLBACK_START_STATUSES: ReadonlySet<number> = new Set([400, 415, 422]);
 
 type StartGenerationError = {
   code?: string;
@@ -83,6 +84,9 @@ type StartGenerationError = {
 
 const toStartGenerationError = (error: unknown): StartGenerationError | undefined =>
   error != null && typeof error === 'object' ? (error as StartGenerationError) : undefined;
+
+const isFileFallbackStartStatusEligible = (status?: number): boolean =>
+  status == null || FILE_FALLBACK_START_STATUSES.has(status);
 
 const getStartGenerationStreamId = (data: unknown): string | null => {
   if (data == null || typeof data !== 'object' || !('streamId' in data)) {
@@ -533,6 +537,7 @@ export default function useResumableSSE(
 
   const sseRef = useRef<SSE | null>(null);
   const assistantOutputSeenRef = useRef(false);
+  const markCurrentSubscriptionAbortedRef = useRef<(() => void) | null>(null);
   const reconnectAttemptRef = useRef(0);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const submissionRef = useRef<TSubmission | null>(null);
@@ -664,11 +669,16 @@ export default function useResumableSSE(
    */
   const subscribeToStream = useCallback(
     (currentStreamId: string, currentSubmission: TSubmission, isResume = false) => {
+      markCurrentSubscriptionAbortedRef.current?.();
       let { userMessage } = currentSubmission;
       let textIndex: number | null = null;
       let finalReceived = false;
       let streamAborted = false;
       let fallbackStarted = false;
+      const markStreamAborted = () => {
+        streamAborted = true;
+      };
+      markCurrentSubscriptionAbortedRef.current = markStreamAborted;
       const preCreatedStepEvents: Array<Parameters<typeof stepHandler>[0]> = [];
       const replayPreCreatedStepEvents = () => {
         if (preCreatedStepEvents.length === 0) {
@@ -1225,7 +1235,7 @@ export default function useResumableSSE(
           return;
         }
 
-        if (fallbackStarted) {
+        if (fallbackStarted || streamAborted) {
           return;
         }
 
@@ -1419,6 +1429,7 @@ export default function useResumableSSE(
             `Reconnecting in ${delay}ms (attempt ${reconnectAttemptRef.current}/${MAX_RETRIES})`,
           );
 
+          markStreamAborted();
           sse.close();
 
           reconnectTimeoutRef.current = setTimeout(() => {
@@ -1434,6 +1445,7 @@ export default function useResumableSSE(
           setShowStopButton(true);
         } else {
           logger.error('ResumableSSE', 'Max reconnect attempts reached');
+          markStreamAborted();
           sse.close();
           errorHandler({ data: undefined, submission: currentSubmission as EventSubmission });
           /** Terminal: clear the in-flight live estimate like the other
@@ -1470,7 +1482,7 @@ export default function useResumableSSE(
        * Only reset state if we're NOT in a reconnection cycle.
        */
       sse.addEventListener('abort', () => {
-        streamAborted = true;
+        markStreamAborted();
         // If we're in a reconnection cycle, don't reset state
         // (error handler will set up the reconnect timeout)
         if (reconnectAttemptRef.current > 0) {
@@ -1648,9 +1660,11 @@ export default function useResumableSSE(
 
       logger.error('ResumableSSE', 'Error starting generation:', lastError);
 
-      const errorData = toStartGenerationError(lastError)?.response?.data;
+      const startError = toStartGenerationError(lastError);
+      const errorData = startError?.response?.data;
       const eventSubmission = currentSubmission as EventSubmission;
       if (
+        isFileFallbackStartStatusEligible(startError?.response?.status) &&
         startFileFallback({
           data: getStreamStartFailureData(errorData),
           submission: eventSubmission,
@@ -1689,6 +1703,8 @@ export default function useResumableSSE(
   useEffect(() => {
     if (!submission || Object.keys(submission).length === 0) {
       logger.log('ResumableSSE', 'No submission, cleaning up');
+      markCurrentSubscriptionAbortedRef.current?.();
+      markCurrentSubscriptionAbortedRef.current = null;
       // Clear reconnect timeout if submission is cleared
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
@@ -1771,6 +1787,8 @@ export default function useResumableSSE(
 
     return () => {
       logger.log('ResumableSSE', 'Cleanup - closing SSE, resetting UI state');
+      markCurrentSubscriptionAbortedRef.current?.();
+      markCurrentSubscriptionAbortedRef.current = null;
       startController.abort();
       // Cleanup on unmount/navigation - close connection but DO NOT abort backend
       // Reset UI state so it doesn't leak to other conversations

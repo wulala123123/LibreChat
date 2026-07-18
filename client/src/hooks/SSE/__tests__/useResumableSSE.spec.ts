@@ -1858,13 +1858,81 @@ describe('useResumableSSE', () => {
   });
 
   describe('file input fallback', () => {
-    it('replaces an unsupported HTTP start with one text fallback submission', async () => {
-      (request.post as jest.Mock).mockRejectedValueOnce({
-        response: {
-          status: 400,
-          data: fileInputUnsupported(400),
-        },
-      });
+    it.each([400, 415, 422])(
+      'replaces an unsupported HTTP %s start with one text fallback submission',
+      async (status) => {
+        (request.post as jest.Mock).mockRejectedValueOnce({
+          response: {
+            status,
+            data: fileInputUnsupported(415),
+          },
+        });
+        const submission = buildSubmission();
+        const chatHelpers = buildChatHelpers();
+
+        const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+
+        await waitFor(() => {
+          expect(mockSetSubmission).toHaveBeenCalledWith(
+            expect.objectContaining({
+              fileInputMode: FileInputMode.TEXT_FALLBACK,
+              fileFallbackAttempted: true,
+            }),
+          );
+        });
+        await flushMicrotasks();
+
+        expect(chatHelpers.setMessages).toHaveBeenCalledWith([
+          expect.objectContaining({ messageId: 'msg-1' }),
+          expect.objectContaining({
+            messageId: 'resp-1',
+            text: '',
+            content: [],
+            error: false,
+            unfinished: false,
+          }),
+        ]);
+        expect(mockErrorHandler).not.toHaveBeenCalled();
+        expect(mockShowToast).toHaveBeenCalledTimes(1);
+        expect(mockSetSubmission).not.toHaveBeenCalledWith(null);
+        expect(mockSSEInstances).toHaveLength(0);
+        unmount();
+      },
+    );
+
+    it.each([401, 403, 429, 500, 503])(
+      'does not fallback when the HTTP start status is %s',
+      async (status) => {
+        (request.post as jest.Mock).mockRejectedValueOnce({
+          response: {
+            status,
+            data: fileInputUnsupported(415),
+          },
+        });
+        const submission = buildSubmission();
+        const chatHelpers = buildChatHelpers();
+
+        const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+
+        await waitFor(() => {
+          expect(mockSetSubmission).toHaveBeenCalledWith(null);
+        });
+
+        expect(mockErrorHandler).toHaveBeenCalledTimes(1);
+        expect(mockSetSubmission).not.toHaveBeenCalledWith(
+          expect.objectContaining({ fileInputMode: FileInputMode.TEXT_FALLBACK }),
+        );
+        expect(chatHelpers.setMessages).not.toHaveBeenCalled();
+        expect(mockShowToast).not.toHaveBeenCalled();
+        expect(mockSSEInstances).toHaveLength(0);
+        unmount();
+      },
+    );
+
+    it('uses an eligible parsed SSE start payload when no HTTP status is available', async () => {
+      (request.post as jest.Mock).mockResolvedValueOnce(
+        `event: error\ndata: ${JSON.stringify(fileInputUnsupported(415))}\n\n`,
+      );
       const submission = buildSubmission();
       const chatHelpers = buildChatHelpers();
 
@@ -1872,28 +1940,13 @@ describe('useResumableSSE', () => {
 
       await waitFor(() => {
         expect(mockSetSubmission).toHaveBeenCalledWith(
-          expect.objectContaining({
-            fileInputMode: FileInputMode.TEXT_FALLBACK,
-            fileFallbackAttempted: true,
-          }),
+          expect.objectContaining({ fileInputMode: FileInputMode.TEXT_FALLBACK }),
         );
       });
-      await flushMicrotasks();
 
-      expect(chatHelpers.setMessages).toHaveBeenCalledWith([
-        expect.objectContaining({ messageId: 'msg-1' }),
-        expect.objectContaining({
-          messageId: 'resp-1',
-          text: '',
-          content: [],
-          error: false,
-          unfinished: false,
-        }),
-      ]);
       expect(mockErrorHandler).not.toHaveBeenCalled();
       expect(mockShowToast).toHaveBeenCalledTimes(1);
       expect(mockSetSubmission).not.toHaveBeenCalledWith(null);
-      expect(mockSSEInstances).toHaveLength(0);
       unmount();
     });
 
@@ -2080,7 +2133,7 @@ describe('useResumableSSE', () => {
       unmount();
     });
 
-    it('does not fallback after an explicit stream abort', async () => {
+    it('ignores errors after an explicit stream abort', async () => {
       const submission = buildSubmission();
       const chatHelpers = buildChatHelpers();
       const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
@@ -2092,10 +2145,41 @@ describe('useResumableSSE', () => {
         sse._emit('error', fileInputUnsupportedEvent());
       });
 
-      expect(mockErrorHandler).toHaveBeenCalledTimes(1);
+      expect(mockErrorHandler).not.toHaveBeenCalled();
+      expect(mockSetRunEnd).not.toHaveBeenCalled();
       expect(mockSetSubmission).not.toHaveBeenCalled();
       expect(mockShowToast).not.toHaveBeenCalled();
       unmount();
+    });
+
+    it('ignores eligible errors from an old subscription after cleanup', async () => {
+      const submission = buildSubmission();
+      const chatHelpers = buildChatHelpers();
+      const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
+      const sse = getLastSSE();
+
+      await act(async () => {
+        sse._emit('open');
+      });
+      unmount();
+      expect(sse.close).toHaveBeenCalledTimes(1);
+
+      mockSetSubmission.mockClear();
+      mockShowToast.mockClear();
+      mockErrorHandler.mockClear();
+      mockSetRunEnd.mockClear();
+      mockConvertSteersToQueued.mockClear();
+
+      await act(async () => {
+        sse._emit('error', fileInputUnsupportedEvent());
+      });
+
+      expect(mockSetSubmission).not.toHaveBeenCalled();
+      expect(mockShowToast).not.toHaveBeenCalled();
+      expect(mockErrorHandler).not.toHaveBeenCalled();
+      expect(mockSetRunEnd).not.toHaveBeenCalled();
+      expect(mockConvertSteersToQueued).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -2171,6 +2255,39 @@ describe('useResumableSSE', () => {
       expect(mockErrorHandler).toHaveBeenCalledTimes(1);
       expect(mockSetSubmission).not.toHaveBeenCalled();
       expect(mockShowToast).not.toHaveBeenCalled();
+      unmount();
+    });
+
+    it('retires the failed subscription without aborting its reconnect', async () => {
+      jest.useFakeTimers();
+      const submission = buildSubmission();
+      const chatHelpers = buildChatHelpers();
+      const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
+      const firstSSE = getLastSSE();
+
+      await act(async () => {
+        firstSSE._emit('error', { responseCode: 0 });
+      });
+      expect(firstSSE.close).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        firstSSE._emit('error', fileInputUnsupportedEvent());
+      });
+      expect(mockSetSubmission).not.toHaveBeenCalled();
+      expect(mockShowToast).not.toHaveBeenCalled();
+
+      await advanceRetryTimer(1000);
+      const resumedSSE = getLastSSE();
+      expect(resumedSSE).not.toBe(firstSSE);
+
+      await act(async () => {
+        resumedSSE._emit('error', fileInputUnsupportedEvent());
+      });
+      expect(mockSetSubmission).toHaveBeenCalledWith(
+        expect.objectContaining({ fileInputMode: FileInputMode.TEXT_FALLBACK }),
+      );
+      expect(mockShowToast).toHaveBeenCalledTimes(1);
       unmount();
     });
 
