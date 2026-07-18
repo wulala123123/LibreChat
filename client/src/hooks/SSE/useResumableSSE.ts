@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { v4 } from 'uuid';
 import { SSE } from 'sse.js';
+import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSetRecoilState, useRecoilCallback } from 'recoil';
 import {
@@ -56,7 +57,9 @@ import {
 import useEventHandlers, { buildCreatedInitialResponse } from './useEventHandlers';
 import useSteerConvert from '~/hooks/Chat/useSteerConvert';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { startFileFallback } from './fileFallback';
 import useUsageHandler from './useUsageHandler';
+import useLocalize from '~/hooks/useLocalize';
 import store from '~/store';
 
 type ChatHelpers = Pick<
@@ -525,8 +528,11 @@ export default function useResumableSSE(
   const setAbortScroll = useSetRecoilState(store.abortScrollFamily(runIndex));
   const setSubmission = useSetRecoilState(store.submissionByIndex(runIndex));
   const setShowStopButton = useSetRecoilState(store.showStopButtonByIndex(runIndex));
+  const { showToast } = useToastContext();
+  const localize = useLocalize();
 
   const sseRef = useRef<SSE | null>(null);
+  const assistantOutputSeenRef = useRef(false);
   const reconnectAttemptRef = useRef(0);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const submissionRef = useRef<TSubmission | null>(null);
@@ -661,6 +667,8 @@ export default function useResumableSSE(
       let { userMessage } = currentSubmission;
       let textIndex: number | null = null;
       let finalReceived = false;
+      let streamAborted = false;
+      let fallbackStarted = false;
       const preCreatedStepEvents: Array<Parameters<typeof stepHandler>[0]> = [];
       const replayPreCreatedStepEvents = () => {
         if (preCreatedStepEvents.length === 0) {
@@ -783,6 +791,7 @@ export default function useResumableSSE(
           const data = JSON.parse(e.data);
 
           if (data.final != null) {
+            assistantOutputSeenRef.current = true;
             finalReceived = true;
             if (reconnectTimeoutRef.current) {
               clearTimeout(reconnectTimeoutRef.current);
@@ -884,6 +893,7 @@ export default function useResumableSSE(
           }
 
           if (data.event === 'attachment' && data.data) {
+            assistantOutputSeenRef.current = true;
             attachmentHandler({
               data: data.data,
               submission: currentSubmission as EventSubmission,
@@ -907,17 +917,20 @@ export default function useResumableSSE(
           }
 
           if (data.event === ApprovalEvents.ON_PENDING_ACTION) {
+            assistantOutputSeenRef.current = true;
             applyPendingActionToMessages(data.data as Agents.PendingAction);
             setIsSubmitting(true);
             return;
           }
 
           if (data.event === SteerEvents.ON_STEER_APPLIED) {
+            assistantOutputSeenRef.current = true;
             applySteerToMessages(data.data as TSteerAppliedEvent);
             return;
           }
 
           if (data.event != null) {
+            assistantOutputSeenRef.current = true;
             if (
               data.event === StepEvents.ON_MESSAGE_DELTA ||
               data.event === StepEvents.ON_REASONING_DELTA
@@ -945,6 +958,9 @@ export default function useResumableSSE(
 
             const runId = v4();
             setActiveRunId(runId);
+            if ((data.resumeState?.aggregatedContent?.length ?? 0) > 0) {
+              assistantOutputSeenRef.current = true;
+            }
             const resumeSubmission = buildResumeEventSubmission(
               currentSubmission,
               userMessage,
@@ -982,6 +998,9 @@ export default function useResumableSSE(
             );
 
             if (data.resumeState?.runSteps) {
+              if (data.resumeState.runSteps.length > 0) {
+                assistantOutputSeenRef.current = true;
+              }
               for (const runStep of data.resumeState.runSteps) {
                 stepHandler({ event: StepEvents.ON_RUN_STEP, data: runStep }, resumeSubmission);
               }
@@ -1058,6 +1077,7 @@ export default function useResumableSSE(
              * controls render after a reload or dropped connection.
              */
             if (data.resumeState?.pendingAction) {
+              assistantOutputSeenRef.current = true;
               applyPendingActionToMessages(data.resumeState.pendingAction as Agents.PendingAction);
             }
 
@@ -1085,17 +1105,22 @@ export default function useResumableSSE(
                 `Replaying ${data.resumeState.replayEvents.length} resume events`,
               );
               for (const replayEvent of data.resumeState.replayEvents) {
-                if (replayEvent.event === UsageEvents.ON_CONTEXT_USAGE) {
+                if (replayEvent.event === 'title') {
+                  titleHandler(replayEvent);
+                } else if (replayEvent.event === UsageEvents.ON_CONTEXT_USAGE) {
                   contextHandler(replayEvent.data, resumeSubmission);
                 } else if (replayEvent.event === UsageEvents.ON_TOKEN_USAGE) {
                   usageHandler(replayEvent.data, resumeSubmission);
                 } else if (replayEvent.event === ApprovalEvents.ON_PENDING_ACTION) {
+                  assistantOutputSeenRef.current = true;
                   // A pause that landed after the resume snapshot must still render its
                   // controls (mirror the live handler), not fall through to stepHandler.
                   applyPendingActionToMessages(replayEvent.data as Agents.PendingAction);
                 } else if (replayEvent.event === SteerEvents.ON_STEER_APPLIED) {
+                  assistantOutputSeenRef.current = true;
                   applySteerToMessages(replayEvent.data as TSteerAppliedEvent);
                 } else if (replayEvent.event != null) {
+                  assistantOutputSeenRef.current = true;
                   if (
                     replayEvent.event === StepEvents.ON_MESSAGE_DELTA ||
                     replayEvent.event === StepEvents.ON_REASONING_DELTA
@@ -1117,14 +1142,17 @@ export default function useResumableSSE(
                 } else if (pendingEvent.event === UsageEvents.ON_TOKEN_USAGE) {
                   usageHandler(pendingEvent.data, resumeSubmission);
                 } else if (pendingEvent.event === ApprovalEvents.ON_PENDING_ACTION) {
+                  assistantOutputSeenRef.current = true;
                   // In-memory mode can surface a pause that landed between getResumeState()
                   // and the subscription here; route it to the same handler as a live event
                   // so the approval / ask-user controls render (else the stream sits paused
                   // with no UI until a full status reload).
                   applyPendingActionToMessages(pendingEvent.data as Agents.PendingAction);
                 } else if (pendingEvent.event === SteerEvents.ON_STEER_APPLIED) {
+                  assistantOutputSeenRef.current = true;
                   applySteerToMessages(pendingEvent.data as TSteerAppliedEvent);
                 } else if (pendingEvent.event != null) {
+                  assistantOutputSeenRef.current = true;
                   if (
                     pendingEvent.event === StepEvents.ON_MESSAGE_DELTA ||
                     pendingEvent.event === StepEvents.ON_REASONING_DELTA
@@ -1133,6 +1161,7 @@ export default function useResumableSSE(
                   }
                   stepHandler(pendingEvent, resumeSubmission);
                 } else if (pendingEvent.type != null) {
+                  assistantOutputSeenRef.current = true;
                   /** Gap output streamed past the resume snapshot must reach the
                    *  live estimate too, not just the message UI */
                   tapContent(pendingEvent.text, resumeSubmission);
@@ -1147,6 +1176,7 @@ export default function useResumableSSE(
           }
 
           if (data.type != null) {
+            assistantOutputSeenRef.current = true;
             const { text, index } = data;
             if (text != null && index !== textIndex) {
               textIndex = index;
@@ -1158,6 +1188,9 @@ export default function useResumableSSE(
 
           if (data.message != null) {
             const text = data.text ?? data.response;
+            if (typeof text === 'string' && text.length > 0) {
+              assistantOutputSeenRef.current = true;
+            }
             const initialResponse = {
               ...(currentSubmission.initialResponse as TMessage),
               parentMessageId: data.parentMessageId,
@@ -1191,6 +1224,12 @@ export default function useResumableSSE(
           });
           return;
         }
+
+        if (fallbackStarted) {
+          return;
+        }
+
+        const wasAborted = streamAborted;
 
         (startupConfig?.balance?.enabled ?? false) && balanceQuery.refetch();
 
@@ -1293,6 +1332,25 @@ export default function useResumableSSE(
           try {
             const errorData = JSON.parse(e.data);
             const errorString = errorData.error ?? errorData.message ?? JSON.stringify(errorData);
+            const eventSubmission = { ...currentSubmission, userMessage } as EventSubmission;
+            if (
+              startFileFallback({
+                data: { text: errorString },
+                submission: eventSubmission,
+                assistantOutputSeen: assistantOutputSeenRef.current,
+                aborted: wasAborted,
+                setSubmission,
+                setMessages,
+                showToast,
+                localize,
+              })
+            ) {
+              fallbackStarted = true;
+              clearStepMaps();
+              setStreamId(null);
+              reconnectAttemptRef.current = 0;
+              return;
+            }
 
             // Check if it's a known error type (ViolationTypes or ErrorTypes)
             let isKnownError = false;
@@ -1412,6 +1470,7 @@ export default function useResumableSSE(
        * Only reset state if we're NOT in a reconnection cycle.
        */
       sse.addEventListener('abort', () => {
+        streamAborted = true;
         // If we're in a reconnection cycle, don't reset state
         // (error handler will set up the reconnect timeout)
         if (reconnectAttemptRef.current > 0) {
@@ -1481,6 +1540,9 @@ export default function useResumableSSE(
       setIsSubmitting,
       getMessages,
       setMessages,
+      setSubmission,
+      showToast,
+      localize,
       startupConfig?.balance?.enabled,
       balanceQuery,
       removeActiveJob,
@@ -1587,16 +1649,41 @@ export default function useResumableSSE(
       logger.error('ResumableSSE', 'Error starting generation:', lastError);
 
       const errorData = toStartGenerationError(lastError)?.response?.data;
+      const eventSubmission = currentSubmission as EventSubmission;
+      if (
+        startFileFallback({
+          data: getStreamStartFailureData(errorData),
+          submission: eventSubmission,
+          assistantOutputSeen: assistantOutputSeenRef.current,
+          aborted: signal?.aborted === true,
+          setSubmission,
+          setMessages,
+          showToast,
+          localize,
+        })
+      ) {
+        setStreamId(null);
+        return null;
+      }
       errorHandler({
         data: getStreamStartFailureData(errorData),
-        submission: currentSubmission as EventSubmission,
+        submission: eventSubmission,
       });
       setShowStopButton(false);
       setIsSubmitting(false);
       setSubmission(null);
       return null;
     },
-    [clearStepMaps, errorHandler, setIsSubmitting, setShowStopButton, setSubmission],
+    [
+      clearStepMaps,
+      errorHandler,
+      localize,
+      setIsSubmitting,
+      setMessages,
+      setShowStopButton,
+      setSubmission,
+      showToast,
+    ],
   );
 
   useEffect(() => {
@@ -1618,6 +1705,7 @@ export default function useResumableSSE(
       return;
     }
 
+    assistantOutputSeenRef.current = false;
     const resumeStreamId = (submission as TSubmission & { resumeStreamId?: string }).resumeStreamId;
     logger.log('ResumableSSE', 'Effect triggered', {
       conversationId: submission.conversation?.conversationId,
