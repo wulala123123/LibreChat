@@ -100,6 +100,7 @@ export default function useSSE(
     let { userMessage } = submission;
     let assistantOutputSeen = false;
     let aborted = false;
+    let fallbackStarted = false;
 
     const payloadData = createPayload(submission);
     let { payload } = payloadData;
@@ -257,6 +258,10 @@ export default function useSSE(
     });
 
     sse.addEventListener('error', async (e: ErrorMessageEvent) => {
+      if (fallbackStarted) {
+        return;
+      }
+
       const isAuthError = e.responseCode === 401;
       if (isAuthError) {
         /* token expired, refresh and retry */
@@ -307,6 +312,7 @@ export default function useSSE(
           localize,
         })
       ) {
+        fallbackStarted = true;
         sse.close();
         return;
       }

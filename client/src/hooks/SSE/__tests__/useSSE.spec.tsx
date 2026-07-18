@@ -315,6 +315,21 @@ describe('useSSE file fallback', () => {
     unmount();
   });
 
+  it('ignores duplicate eligible errors from the closed fallback stream', async () => {
+    const { sse, unmount } = renderStream();
+
+    await emit(sse, 'error', errorEvent(fallbackPayload));
+    await emit(sse, 'error', errorEvent(fallbackPayload));
+
+    expect(mockSetMessages).toHaveBeenCalledTimes(1);
+    expect(mockShowToast).toHaveBeenCalledTimes(1);
+    expect(mockSetSubmission).toHaveBeenCalledTimes(1);
+    expect(sse.close).toHaveBeenCalledTimes(1);
+    expect(mockErrorHandler).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
   it('uses the generic error path for a second rejection', async () => {
     const { sse, unmount } = renderStream(buildSubmission({ fileFallbackAttempted: true }));
 
